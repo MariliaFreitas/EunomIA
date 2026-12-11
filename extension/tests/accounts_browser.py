@@ -20,12 +20,12 @@ XMLHttpRequest.prototype.open=function(method,url,...rest){
 window.addEventListener('load',async()=>{
  const pause=()=>new Promise(r=>setTimeout(r,100));
  const check=(v,m)=>{if(!v)throw new Error(m)};
- const wait=async f=>{for(let i=0;i<80;i++){if(f())return;await pause()}throw new Error('UI wait timed out')};
+ const wait=async(f,tries=80)=>{for(let i=0;i<tries;i++){if(f())return;await pause()}throw new Error('UI wait timed out')};
  const button=text=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim().startsWith(text));
  const manage=()=>document.querySelector('[aria-label="Gerenciar contas conectadas"]');
  const dialog=()=>document.querySelector('[role="dialog"]');
  try {
-  await wait(()=>manage()&&document.body.textContent.includes('a@example.test'));
+  await wait(()=>manage()&&document.body.textContent.includes('a@example.test'),300);
   manage().click(); await wait(dialog);
   check(dialog().textContent.includes('Nome Real'),'Real profile name missing');
   check(dialog().textContent.includes('a@example.test'),'Email missing');

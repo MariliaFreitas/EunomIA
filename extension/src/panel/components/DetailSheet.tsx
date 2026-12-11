@@ -35,12 +35,13 @@ import { Button, Pill, type Tone } from "./ui";
 
 function Row({ icon: Glyph, label, children }: { icon: Icon; label: string; children: ReactNode }) {
     return (
-        <div className="flex gap-3 py-2.5">
-            <Glyph size={18} className="mt-px shrink-0 text-ink-3" />
-            <div className="min-w-0 flex-1">
-                <dt className="text-[11.5px] font-medium text-ink-3">{label}</dt>
-                <dd className="mt-0.5 text-[13.5px] text-ink">{children}</dd>
-            </div>
+        // dt e dd ficam diretamente no grupo do <dl>; o ícone faz parte do termo.
+        <div className="grid grid-cols-[18px_minmax(0,1fr)] gap-x-3 py-2.5">
+            <dt className="contents">
+                <Glyph size={18} aria-hidden className="col-start-1 row-span-2 row-start-1 mt-px text-ink-3" />
+                <span className="col-start-2 row-start-1 text-[11.5px] font-medium text-ink-3">{label}</span>
+            </dt>
+            <dd className="col-start-2 row-start-2 mt-0.5 min-w-0 text-[13.5px] text-ink">{children}</dd>
         </div>
     );
 }

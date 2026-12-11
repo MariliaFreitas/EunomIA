@@ -202,6 +202,12 @@ class GoogleTasksSyncTests(ChatScenarioBase):
         self.assertEqual(self.status()["status"], "done")
         self.assertEqual(self.overdue(), [])
 
+    def test_hom_ta_reply_agrees_with_the_number_of_items(self):
+        one = self.say("quais tarefas estão vencidas?", parsed("query_agenda", status_filter="overdue", record_type="task"))
+        self.assertTrue(one["reply"].startswith("Encontrei 1 tarefa vencida:"), one["reply"])
+        none = self.say("e as concluídas?", parsed("query_agenda", status_filter="done", record_type="task"))
+        self.assertEqual(none["reply"], "Não encontrei tarefas concluídas.")
+
     def test_hom_ta_reopened_in_google_returns_to_open(self):
         self.remote["status"] = "completed"
         reconcile_tasks()

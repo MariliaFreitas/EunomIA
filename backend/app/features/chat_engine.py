@@ -945,15 +945,26 @@ def _agenda(parsed: dict) -> tuple[list[dict], str]:
         items += _task_items(status_filter, lower if explicit else None, upper if explicit else None)
     items.sort(key=lambda item: (item.get("no_date", False), item["starts_at"] or ""))
     noun = {"task": ("tarefa", "tarefas"), "meeting": ("reunião", "reuniões")}.get(record_type, ("compromisso", "compromissos"))
-    situation = {"pending": " aguardando aprovação", "confirmed": " confirmados" if record_type != "task" else " abertas",
-                 "cancelled": " cancelados", "done": " concluídas", "overdue": " vencidas"}.get(status_filter, "")
+    feminine = record_type in {"task", "meeting"}
+    situation_forms = {
+        "pending": ("aguardando aprovação", "aguardando aprovação"),
+        "confirmed": ("aberta", "abertas") if record_type == "task" else
+                     (("confirmada", "confirmadas") if feminine else ("confirmado", "confirmados")),
+        "cancelled": ("cancelada", "canceladas") if feminine else ("cancelado", "cancelados"),
+        "done": ("concluída", "concluídas"), "overdue": ("vencida", "vencidas"),
+    }.get(status_filter)
+
+    def situation_for(count: int) -> str:
+        return f" {situation_forms[0 if count == 1 else 1]}" if situation_forms else ""
+
+    situation = situation_for(len(items))
     if open_ended and not explicit:
         scope = ""
     else:
         period = first.strftime("%d/%m") if first == last else f"{first.strftime('%d/%m')} e {last.strftime('%d/%m')}"
         scope = f" {'em' if first == last else 'entre'} {period}"
     if not items:
-        return items, f"Não encontrei {noun[1]}{situation}{scope}.{warning}"
+        return items, f"Não encontrei {noun[1]}{situation_for(2)}{scope}.{warning}"
     count = f"{len(items)} {noun[0] if len(items) == 1 else noun[1]}"
     lines = [f"Encontrei {count}{situation}{scope}:"]
     for index, item in enumerate(items, 1):

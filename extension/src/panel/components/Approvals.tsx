@@ -232,12 +232,12 @@ export function ApprovalsView({ filter, onFilter, conflicts, history, ...pending
                         aria-pressed={filter === id}
                         onClick={() => onFilter(id)}
                         className={cn(
-                            "inline-flex min-h-8 flex-1 flex-wrap items-center justify-center gap-1.5 rounded-full px-2 py-1.5 text-[12px] font-medium transition-colors",
+                            "inline-flex min-h-8 min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-2 py-1.5 text-[12px] font-medium transition-colors",
                             filter === id ? "bg-ink text-surface" : "bg-surface text-ink-2 ring-1 ring-line hover:text-ink",
                         )}
                     >
-                        <Icon size={16} aria-hidden />
-                        <span>{label}</span>
+                        <Icon size={16} aria-hidden className="shrink-0 max-[380px]:hidden" />
+                        <span className="truncate">{label}</span>
                         {count > 0 && <span className="tabular-nums">{count}</span>}
                     </button>
                 ))}

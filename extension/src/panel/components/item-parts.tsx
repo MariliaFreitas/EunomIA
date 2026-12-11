@@ -108,7 +108,7 @@ export function ActionBar({
             <div className="flex items-center gap-1.5">
                 <Button
                     variant="primary"
-                    className={cn("flex-1", confirmedMeeting && "!bg-danger")}
+                    className={cn("min-w-0 flex-1 shrink", confirmedMeeting && "!bg-danger")}
                     onClick={() =>
                         confirmedMeeting || item.record.pending_action === "cancel"
                             ? setConfirmingCancellation(true)
@@ -126,7 +126,7 @@ export function ActionBar({
                     ) : (
                         <CheckIcon size={16} weight="bold" />
                     )}
-                    {actions.busy === "confirmed" ? "Confirmando..." : confirmLabel}
+                    <span className="truncate">{actions.busy === "confirmed" ? "Confirmando..." : confirmLabel}</span>
                 </Button>
                 {!confirmedMeeting && <IconButton
                     label="Editar"
