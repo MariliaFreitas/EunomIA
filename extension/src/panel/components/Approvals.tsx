@@ -232,7 +232,7 @@ export function ApprovalsView({ filter, onFilter, conflicts, history, ...pending
                         aria-pressed={filter === id}
                         onClick={() => onFilter(id)}
                         className={cn(
-                            "inline-flex min-h-8 min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-2 py-1.5 text-[12px] font-medium transition-colors",
+                            "inline-flex min-h-8 min-w-0 flex-auto items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-2 py-1.5 text-[12px] font-medium transition-colors",
                             filter === id ? "bg-ink text-surface" : "bg-surface text-ink-2 ring-1 ring-line hover:text-ink",
                         )}
                     >
