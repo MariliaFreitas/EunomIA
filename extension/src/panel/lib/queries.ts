@@ -117,6 +117,7 @@ export function useWorkspace() {
 export interface ConfirmOptions {
     attendees?: string[];
     calendar_account?: string;
+    acknowledge_conflicts?: boolean;
 }
 
 export interface StatusOutcome {

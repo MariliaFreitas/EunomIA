@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEven
 import { createPortal } from "react-dom";
 import { dayLabel, formatTime, meetingEnd } from "../lib/format";
 import { useDashboard, type ConfirmOptions } from "../lib/queries";
-import type { Meeting, ParticipantCandidate } from "../lib/types";
+import type { Meeting, ParticipantCandidate, SlotConflict } from "../lib/types";
 import { Button, cn } from "./ui";
 
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -41,6 +41,8 @@ export function ConfirmMeetingDialog({
     meeting,
     busy,
     error,
+    errorCode = null,
+    conflicts = [],
     calendarConnected,
     onBack,
     onConfirm,
@@ -48,6 +50,8 @@ export function ConfirmMeetingDialog({
     meeting: Meeting;
     busy: boolean;
     error: string | null;
+    errorCode?: string | null;
+    conflicts?: SlotConflict[];
     calendarConnected: boolean;
     onBack: () => void;
     onConfirm: (options: ConfirmOptions) => void;
@@ -68,6 +72,8 @@ export function ConfirmMeetingDialog({
         dialog.current?.querySelector<HTMLButtonElement>("[data-back]")?.focus();
     }, []);
 
+    // BUG-01: a agenda é consultada de novo ao confirmar; criar mesmo assim é uma decisão explícita.
+    const needsAcknowledgement = errorCode === "calendar_conflict" || errorCode === "availability_unverified";
     const selected = guests.filter((guest) => guest.checked);
     const suggested = guests.filter((guest) => guest.primary);
     const others = guests.filter((guest) => !guest.primary);
@@ -204,11 +210,27 @@ export function ConfirmMeetingDialog({
                         {draftError && <p role="alert" className="text-[12px] text-danger">{draftError}</p>}
                     </form>
 
-                    {error && (
+                    {error && needsAcknowledgement ? (
+                        <div role="alert" className="rounded-control bg-warn-soft p-2.5 text-[12.5px] text-warn">
+                            <p>{error}</p>
+                            {conflicts.length > 0 && (
+                                <ul className="mt-1.5 space-y-0.5">
+                                    {conflicts.map((item, index) => (
+                                        <li key={`${item.title}-${index}`}>
+                                            {item.title} · {formatTime(item.starts_at)}–{formatTime(item.ends_at)}
+                                            {item.certainty === "possible" && item.reason ? ` (${item.reason})` : ""}
+                                            {item.account_email ? ` · ${item.account_email}` : ""}
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+                            <p className="mt-1.5">Nada foi criado ainda.</p>
+                        </div>
+                    ) : error ? (
                         <p role="alert" className="rounded-control bg-danger-soft p-2.5 text-[12.5px] text-danger">
                             {error} Nada foi criado; revise e tente novamente.
                         </p>
-                    )}
+                    ) : null}
                 </div>
 
                 <div className="border-t border-line px-4 py-3">
@@ -226,10 +248,11 @@ export function ConfirmMeetingDialog({
                             onClick={() => onConfirm({
                                 attendees: selected.map((guest) => guest.email),
                                 ...(calendarConnected && account ? { calendar_account: account } : {}),
+                                ...(needsAcknowledgement ? { acknowledge_conflicts: true } : {}),
                             })}
                         >
                             {selected.length ? <UserPlusIcon size={16} weight="bold" /> : <CalendarCheckIcon size={16} weight="bold" />}
-                            {busy ? "Criando…" : selected.length ? "Confirmar e convidar" : "Confirmar sem convidados"}
+                            {busy ? "Criando…" : needsAcknowledgement ? "Criar mesmo assim" : selected.length ? "Confirmar e convidar" : "Confirmar sem convidados"}
                         </Button>
                     </div>
                 </div>

@@ -17,7 +17,16 @@ export interface ChatMessage {
     events?: ChatEventRef[];
     cancel?: ChatEventRef[];
     cancelState?: CancelState;
+    /** Registro gravado ou alterado pela conversa, reapresentado com o estado salvo no backend. */
+    saved?: ApprovalItem;
+    savedLabel?: string;
 }
+
+const SAVED_LABEL: Partial<Record<NonNullable<ChatResponse["action"]>, string>> = {
+    record_added: "Enviado para aprovações",
+    record_updated: "Atualizado",
+    change_staged: "Alteração aguardando aprovação",
+};
 
 const STORAGE_KEY = "eunomia.chat.session";
 
@@ -50,6 +59,13 @@ function toMessage(role: "user" | "assistant", text: string, payload: Partial<Ch
                 ? { kind: "deadline", record: payload.record as Task }
                 : { kind: "meeting", record: payload.record as Meeting };
         message.draftState = "open";
+    }
+    if (payload.action && SAVED_LABEL[payload.action] && payload.record) {
+        message.saved =
+            payload.record_type === "deadline"
+                ? { kind: "deadline", record: payload.record as Task }
+                : { kind: "meeting", record: payload.record as Meeting };
+        message.savedLabel = SAVED_LABEL[payload.action];
     }
     if (payload.action === "agenda" && payload.events?.length) message.events = payload.events;
     if (payload.action === "cancel_confirmation_required" && payload.events?.length) {

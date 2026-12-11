@@ -46,6 +46,9 @@ export function OriginSection({ item }: { item: ApprovalItem }) {
 
     const data = origin.data;
     const gmail = safeUrl(data?.gmail_url);
+    const isTask = item.kind === "deadline";
+    // MEL-06: em tarefas, mensagens sem síntese da IA aparecem só como referência, sem copiar o texto.
+    const compact = isTask && data?.timeline_source === "messages";
 
     return (
         <section className="mt-3 rounded-card border border-line bg-surface">
@@ -56,8 +59,10 @@ export function OriginSection({ item }: { item: ApprovalItem }) {
                 className="flex w-full items-center justify-between gap-2 px-3.5 py-3 text-left"
             >
                 <span>
-                    <span className="block text-[13px] font-semibold">Origem da sugestão</span>
-                    <span className="block text-[11.5px] text-ink-3">Histórico da conversa, e-mail original e anexos</span>
+                    <span className="block text-[13px] font-semibold">{isTask ? "Origem da tarefa" : "Origem da sugestão"}</span>
+                    <span className="block text-[11.5px] text-ink-3">
+                        {isTask ? "Mensagens de referência, e-mail original e anexos" : "Histórico da conversa, e-mail original e anexos"}
+                    </span>
                 </span>
                 <CaretDownIcon size={16} className={cn("shrink-0 text-ink-3 transition-transform", open && "rotate-180")} />
             </button>
@@ -69,7 +74,17 @@ export function OriginSection({ item }: { item: ApprovalItem }) {
                         <p role="alert" className="text-[12.5px] text-danger">{origin.error.message}</p>
                     ) : data ? (
                         <>
-                            {data.timeline.length ? (
+                            {compact && data.timeline.length ? (
+                                <ul className="space-y-1.5">
+                                    {data.timeline.map((entry, index) => (
+                                        <li key={`${entry.message_id}-${index}`} className="text-[12.5px] leading-snug">
+                                            <span className="font-medium">{personName(entry.author)}</span>
+                                            {entry.received_at && <span className="text-ink-3"> · {formatDue(entry.received_at)}</span>}
+                                            {entry.subject && <span className="block truncate text-[12px] text-ink-3">{entry.subject}</span>}
+                                        </li>
+                                    ))}
+                                </ul>
+                            ) : data.timeline.length ? (
                                 <ol className="relative space-y-3">
                                     {data.timeline.map((entry, index) => (
                                         <li key={`${entry.message_id}-${index}`} className="relative flex gap-3">
@@ -90,9 +105,9 @@ export function OriginSection({ item }: { item: ApprovalItem }) {
                             ) : (
                                 <p className="text-[12.5px] text-ink-3">As mensagens desta conversa não estão mais disponíveis localmente.</p>
                             )}
-                            {data.timeline_source === "messages" && data.timeline.length > 0 && (
+                            {data.timeline_source === "messages" && data.timeline.length > 0 && !compact && (
                                 <p className="mt-2 text-[11px] text-ink-3">
-                                    Linha do tempo montada a partir das mensagens. Faça uma nova varredura para a EunomIA resumir a decisão.
+                                    Linha do tempo montada a partir das mensagens originais.
                                 </p>
                             )}
 

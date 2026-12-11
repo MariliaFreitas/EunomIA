@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CalendarAgenda } from "./components/CalendarAgenda";
 import { AccountsSheet } from "./components/AccountsSheet";
 import { ApiErrorState } from "./components/ApiErrorState";
@@ -14,10 +14,12 @@ import { ScanSheet } from "./components/ScanSheet";
 import { Tabs, type TabId } from "./components/Tabs";
 import { ToastProvider, useToast } from "./components/Toast";
 import { plural } from "./lib/format";
-import { notifyPendingCount, onHostMessage, requestClose } from "./lib/host";
+import { notifyPendingCount, onCapture, onPanelVisible, takeCapture } from "./lib/host";
 import { useCalendarReconcile, useDashboard, useSyncEmails, useWorkspace } from "./lib/queries";
 import { api } from "./lib/api";
-import type { ApprovalItem, Meeting, SyncRange, SyncResult } from "./lib/types";
+import { PlusIcon } from "@phosphor-icons/react";
+import { Button } from "./components/ui";
+import type { ApprovalItem, ChatEventRef, Meeting, SyncRange, SyncResult } from "./lib/types";
 import { useChatSession } from "./lib/useChatSession";
 import { useGoogleConnect } from "./lib/useGoogleConnect";
 
@@ -77,13 +79,21 @@ function Panel({ google }: { google: ReturnType<typeof useGoogleConnect> }) {
         if (!workspace.isLoading) notifyPendingCount(pendingCount);
     }, [pendingCount, workspace.isLoading]);
 
-    useEffect(
-        () =>
-            onHostMessage((type) => {
-                if (type === "opened") void client.invalidateQueries();
-            }),
-        [client],
-    );
+    useEffect(() => onPanelVisible(() => void client.invalidateQueries()), [client]);
+
+    // MEL-12: o trecho selecionado numa página chega para revisão no campo da conversa; nada é enviado sozinho.
+    useEffect(() => {
+        const consume = () =>
+            void takeCapture().then((capture) => {
+                if (!capture) return;
+                const origin = capture.page ? `Trecho de ${capture.page}:\n` : "";
+                setDraft(`${origin}${capture.text}`);
+                setTab("chat");
+                requestAnimationFrame(() => composerRef.current?.focus());
+            });
+        consume();
+        return onCapture(consume);
+    }, []);
 
     useEffect(() => {
         mainRef.current?.scrollTo({ top: 0 });
@@ -106,6 +116,37 @@ function Panel({ google }: { google: ReturnType<typeof useGoogleConnect> }) {
 
     const openItem = (item: ApprovalItem, editing = false) => setDetail({ item, editing });
     const openMeeting = (meeting: Meeting) => openItem({ kind: "meeting", record: meeting });
+
+    /** MEL-03: abre o registro citado pelo chat por cima da conversa, que continua preservada. */
+    function openReference(ref: ChatEventRef) {
+        if (ref.source === "google") {
+            if (ref.url?.startsWith("https://")) window.open(ref.url, "_blank", "noopener,noreferrer");
+            else toast("info", "Este evento foi criado direto no Google; abra-o pela aba Agenda.");
+            return;
+        }
+        if (ref.ref.startsWith("task:")) {
+            const id = ref.ref.slice(5);
+            const task = [...workspace.approvals, ...workspace.history].find(
+                (entry) => entry.kind === "deadline" && entry.record.id === id,
+            );
+            if (task) openItem(task);
+            else toast("info", "Esta tarefa não está mais disponível na EunomIA.");
+            return;
+        }
+        const meeting = workspace.meetings.find((item) => item.id === ref.ref);
+        if (meeting) {
+            openMeeting(meeting);
+            return;
+        }
+        void workspace.refetch();
+        toast("info", "Este compromisso não está mais disponível. Ele pode ter sido removido ou alterado no Google.");
+    }
+
+    function openLocalMeeting(id: string) {
+        const meeting = workspace.meetings.find((item) => item.id === id);
+        if (meeting) openMeeting(meeting);
+        else toast("info", "Os detalhes deste compromisso não estão disponíveis na EunomIA.");
+    }
 
     function startScan(range: SyncRange) {
         sync.mutate(range, {
@@ -134,10 +175,6 @@ function Panel({ google }: { google: ReturnType<typeof useGoogleConnect> }) {
         chat.send(text);
         setDraft("");
         setTab("chat");
-    }
-
-    function onKeyDown(event: KeyboardEvent) {
-        if (event.key === "Escape" && !detail && !scanOpen && !accountsOpen) requestClose();
     }
 
     const blockingError = workspace.error && !workspace.hasData ? workspace.error : null;
@@ -188,6 +225,7 @@ function Panel({ google }: { google: ReturnType<typeof useGoogleConnect> }) {
                 google={workspace.google}
                 connecting={google.connecting}
                 onConnect={google.connect}
+                onOpenLocal={openLocalMeeting}
             />
         );
     } else {
@@ -199,7 +237,7 @@ function Panel({ google }: { google: ReturnType<typeof useGoogleConnect> }) {
                 onDraftState={chat.setDraftState}
                 onCancelState={chat.setCancelState}
                 onNote={chat.note}
-                onReset={() => void chat.reset()}
+                onOpen={openReference}
                 onReview={() => { setApprovalFilter("pending"); setTab("approvals"); }}
                 onSuggestion={(text) => {
                     setDraft(text);
@@ -210,7 +248,7 @@ function Panel({ google }: { google: ReturnType<typeof useGoogleConnect> }) {
     }
 
     return (
-        <div className="flex h-full min-h-0 flex-col" onKeyDown={onKeyDown}>
+        <div className="flex h-full min-h-0 flex-col">
             <Header
                 onAccounts={() => { disconnect.reset(); setAccountsOpen(true); }}
                 google={workspace.google}
@@ -222,6 +260,15 @@ function Panel({ google }: { google: ReturnType<typeof useGoogleConnect> }) {
                 onChange={setTab}
                 approvals={pendingCount}
             />
+
+            {tab === "chat" && chat.messages.length > 0 && (
+                // MEL-02: fora da área rolável, sempre visível independentemente do tamanho da conversa.
+                <div className="flex shrink-0 justify-end border-b border-line bg-surface px-3 py-1">
+                    <Button variant="ghost" className="h-7 px-2 text-[12px]" onClick={() => void chat.reset()} disabled={chat.thinking}>
+                        <PlusIcon size={13} weight="bold" /> Nova conversa
+                    </Button>
+                </div>
+            )}
 
             <main
                 ref={mainRef}

@@ -37,7 +37,11 @@ export function groupCalendarEvents(events: CalendarEvent[]) {
     return [...groups.entries()];
 }
 
-function CalendarRow({ event, showAccount }: { event: CalendarEvent; showAccount: boolean }) {
+function CalendarRow({ event, showAccount, onOpenLocal }: {
+    event: CalendarEvent;
+    showAccount: boolean;
+    onOpenLocal?: (id: string) => void;
+}) {
     return (
         <details className="group px-3.5 py-3">
             <summary className="flex cursor-pointer list-none items-start gap-3 rounded-sm [&::-webkit-details-marker]:hidden">
@@ -59,16 +63,24 @@ function CalendarRow({ event, showAccount }: { event: CalendarEvent; showAccount
             <div className="mt-3 space-y-2 border-t border-line pt-3 text-[12px] text-ink-2">
                 {event.description && <p className="whitespace-pre-wrap break-words">{event.description}</p>}
                 <p>{event.all_day ? allDayRange(event) : `${new Date(event.starts_at).toLocaleDateString("pt-BR")}, ${formatTime(event.starts_at)} – ${new Date(event.ends_at).toLocaleDateString("pt-BR")}, ${formatTime(event.ends_at)}`} · {event.calendar_name}</p>
-                {event.url?.startsWith("https://") && <a className="text-accent-ink underline" href={event.url} target="_blank" rel="noopener noreferrer">Abrir no Google Agenda</a>}
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                    {event.origin === "eunomia" && event.local_id && onOpenLocal && (
+                        <button type="button" className="font-medium text-accent-ink underline" onClick={() => onOpenLocal(event.local_id!)}>
+                            Detalhes e cancelamento
+                        </button>
+                    )}
+                    {event.url?.startsWith("https://") && <a className="text-accent-ink underline" href={event.url} target="_blank" rel="noopener noreferrer">Abrir no Google Agenda</a>}
+                </div>
             </div>
         </details>
     );
 }
 
-export function CalendarAgenda({ google, connecting, onConnect }: {
+export function CalendarAgenda({ google, connecting, onConnect, onOpenLocal }: {
     google: GoogleStatus | undefined;
     connecting: boolean;
     onConnect: () => void;
+    onOpenLocal?: (id: string) => void;
 }) {
     const ready = Boolean(google?.connected && google.agenda_connected);
     const accounts = (google?.accounts ?? []).map((account) => account.email);
@@ -133,7 +145,7 @@ export function CalendarAgenda({ google, connecting, onConnect }: {
                         <div className="space-y-4">
                             {groups.map(([day, events]) => <section key={day}>
                                 <h3 className="mb-2 text-[12.5px] font-semibold text-ink-2">{dayLabel(`${day}T00:00:00`)} — {day.slice(8)}/{day.slice(5, 7)}</h3>
-                                <div className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface shadow-card">{events.map((event) => <CalendarRow key={event.id} event={event} showAccount={accounts.length > 1} />)}</div>
+                                <div className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface shadow-card">{events.map((event) => <CalendarRow key={event.id} event={event} showAccount={accounts.length > 1} onOpenLocal={onOpenLocal} />)}</div>
                             </section>)}
                             {!groups.length && !agenda.error && <p className="px-2 py-5 text-[13px] text-ink-3">Nenhum compromisso nos períodos consultados.</p>}
                             {pages.length > 0 && <div className="space-y-2 pb-2">

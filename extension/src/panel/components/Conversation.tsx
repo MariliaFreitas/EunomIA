@@ -1,9 +1,9 @@
 import {
     ArrowRightIcon,
     CalendarPlusIcon,
+    CaretRightIcon,
     CheckIcon,
     FlagIcon,
-    PlusIcon,
     SparkleIcon,
     TrashIcon,
     UsersIcon,
@@ -31,29 +31,96 @@ const STATUS_LABEL: Record<string, string> = {
     pending: "Aguardando aprovação",
     detected: "Aguardando aprovação",
     google: "Google",
+    cancelled: "Cancelado",
+    rejected: "Ignorado",
+    done: "Concluída",
+    overdue: "Vencida",
+    open_task: "Aberta",
 };
 
 function refWhen(event: ChatEventRef) {
+    if (event.no_date || !event.starts_at) return "Sem prazo";
+    const prefix = event.kind === "task" ? "Prazo " : "";
     if (event.all_day) return `${formatShortDay(event.starts_at)} · dia inteiro`;
-    return `${formatShortDay(event.starts_at)} · ${formatTime(event.starts_at)}`;
+    return `${prefix}${formatShortDay(event.starts_at)} · ${formatTime(event.starts_at)}`;
 }
 
-function AgendaList({ events }: { events: ChatEventRef[] }) {
+function statusTone(status: string) {
+    if (status === "confirmed" || status === "done" || status === "open_task") return "ok" as const;
+    if (status === "overdue") return "danger" as const;
+    if (status === "pending" || status === "detected") return "accent" as const;
+    return "muted" as const;
+}
+
+/** MEL-03: cada item exibido pelo chat abre o registro correspondente, sem perder a conversa. */
+function AgendaList({ events, onOpen }: { events: ChatEventRef[]; onOpen?: (event: ChatEventRef) => void }) {
     return (
         <ol className="mt-2.5 divide-y divide-line overflow-hidden rounded-card border border-line bg-surface">
-            {events.map((event, index) => (
-                <li key={event.ref} className="flex items-center gap-2.5 px-3 py-2">
-                    <span className="w-4 shrink-0 text-[11.5px] font-semibold text-ink-3 tabular-nums">{index + 1}</span>
-                    <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[13px] font-medium">{event.title}</span>
-                        <span className="block text-[11.5px] text-ink-3">{refWhen(event)}</span>
-                    </span>
-                    <Pill tone={event.status === "confirmed" ? "ok" : event.status === "google" ? "muted" : "accent"}>
-                        {STATUS_LABEL[event.status] ?? event.status}
-                    </Pill>
-                </li>
-            ))}
+            {events.map((event, index) => {
+                const content = (
+                    <>
+                        <span className="w-4 shrink-0 text-[11.5px] font-semibold text-ink-3 tabular-nums">{index + 1}</span>
+                        <span className="min-w-0 flex-1">
+                            <span className="block truncate text-[13px] font-medium">{event.title}</span>
+                            <span className="block text-[11.5px] text-ink-3">{refWhen(event)}</span>
+                        </span>
+                        <Pill tone={statusTone(event.status)}>{STATUS_LABEL[event.status] ?? event.status}</Pill>
+                    </>
+                );
+                return (
+                    <li key={event.ref}>
+                        {onOpen ? (
+                            <button
+                                type="button"
+                                onClick={() => onOpen(event)}
+                                aria-label={`Abrir ${event.title}`}
+                                className="flex w-full items-center gap-2.5 px-3 py-2 text-left hover:bg-sunken focus-visible:bg-sunken"
+                            >
+                                {content}
+                                <CaretRightIcon size={13} className="shrink-0 text-ink-3" />
+                            </button>
+                        ) : (
+                            <span className="flex items-center gap-2.5 px-3 py-2">{content}</span>
+                        )}
+                    </li>
+                );
+            })}
         </ol>
+    );
+}
+
+function SavedCard({ message, onOpen }: { message: ChatMessage; onOpen: (event: ChatEventRef) => void }) {
+    const saved = message.saved;
+    if (!saved) return null;
+    const isMeeting = saved.kind === "meeting";
+    const ref: ChatEventRef = {
+        ref: isMeeting ? saved.record.id : `task:${saved.record.id}`,
+        title: saved.record.title,
+        starts_at: isMeeting ? saved.record.starts_at : (saved.record.due_at ?? ""),
+        status: saved.record.status,
+        source: "eunomia",
+        kind: isMeeting ? "meeting" : "task",
+    };
+    return (
+        <button
+            type="button"
+            onClick={() => onOpen(ref)}
+            className="mt-2.5 block w-full rounded-card border border-line bg-surface p-3 text-left shadow-card hover:border-line-strong"
+        >
+            <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-ok">
+                <CheckIcon size={14} weight="bold" /> {message.savedLabel}
+            </span>
+            <span className="mt-1 block text-[13.5px] leading-snug font-semibold">{saved.record.title}</span>
+            <ItemMeta item={saved} className="mt-1" />
+            {isMeeting && saved.record.conflict && (
+                <span className="mt-1.5 flex items-center gap-1.5 text-[12px] text-warn">
+                    <WarningCircleIcon size={14} weight="bold" /> Há conflito neste horário; veja a mensagem acima.
+                </span>
+            )}
+            <span className="mt-1.5 inline-flex items-center gap-1 text-[12px] font-medium text-accent-ink">
+                Abrir registro <ArrowRightIcon size={12} weight="bold" />
+            </span>
+        </button>
     );
 }
 
@@ -215,9 +282,9 @@ export function ConversationView({
     onDraftState,
     onCancelState,
     onNote,
-    onReset,
     onSuggestion,
     onReview,
+    onOpen,
 }: {
     messages: ChatMessage[];
     thinking: boolean;
@@ -225,9 +292,9 @@ export function ConversationView({
     onDraftState: (id: string, state: DraftState) => void;
     onCancelState: (id: string, state: CancelState) => void;
     onNote: (text: string) => Promise<void>;
-    onReset: () => void;
     onSuggestion: (text: string) => void;
     onReview: () => void;
+    onOpen: (event: ChatEventRef) => void;
 }) {
     const end = useRef<HTMLDivElement>(null);
     const reduce = useReducedMotion();
@@ -273,11 +340,6 @@ export function ConversationView({
 
     return (
         <div className="space-y-4 px-4 py-4">
-            <div className="-mt-1 flex justify-end">
-                <Button variant="ghost" className="h-7 px-2 text-[12px]" onClick={onReset} disabled={thinking}>
-                    <PlusIcon size={13} weight="bold" /> Nova conversa
-                </Button>
-            </div>
             {messages.map((message) => (
                 <motion.div
                     key={message.id}
@@ -325,7 +387,8 @@ export function ConversationView({
                                 onReview={onReview}
                             />
                         )}
-                        {message.events && <AgendaList events={message.events} />}
+                        {message.saved && <SavedCard message={message} onOpen={onOpen} />}
+                        {message.events && <AgendaList events={message.events} onOpen={onOpen} />}
                         {message.cancel && (
                             <CancelCard
                                 message={message}

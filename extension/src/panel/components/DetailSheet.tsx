@@ -65,6 +65,9 @@ export function DetailSheet({
     onClose: () => void;
 }) {
     const open = isOpenStatus(item.record.status);
+    // MEL-04: reunião confirmada e ainda futura pode ser cancelada daqui, sem passar pelo chat.
+    const cancellable = item.kind === "meeting" && item.record.status === "confirmed" &&
+        !item.record.pending_action && meetingEnd(item.record).getTime() > Date.now();
     const [editing, setEditing] = useState(startEditing && open);
     const actions = useItemActions(item, onClose);
     const restore = useRestoreMeeting();
@@ -247,7 +250,7 @@ export function DetailSheet({
                         <OriginSection item={item} />
                     </div>
 
-                    {open && (
+                    {(open || cancellable) && (
                         <div className="border-t border-line bg-surface px-4 py-3">
                             <ActionBar
                                 item={item}

@@ -15,6 +15,7 @@ import {
 } from "@phosphor-icons/react";
 import { useState, type ReactNode } from "react";
 import { formatDue, formatShortDay, formatTime, meetingEnd, type Person } from "../lib/format";
+import { ApiError } from "../lib/api";
 import { useSetStatus, type ConfirmOptions } from "../lib/queries";
 import type { ApprovalItem, Meeting } from "../lib/types";
 import { ConfirmMeetingDialog } from "./ConfirmMeetingDialog";
@@ -25,6 +26,8 @@ export function useItemActions(item: ApprovalItem, onResolved?: () => void) {
     const toast = useToast();
     const mutation = useSetStatus(({ googleSynced, invited, account }, status) => {
         if (status === "rejected") toast("info", "Alteração descartada; a decisão anterior foi mantida.");
+        else if (status === "cancelled" && item.kind === "meeting" && item.record.status === "confirmed")
+            toast("info", googleSynced ? "Reunião cancelada no Google Calendar." : "Reunião cancelada na EunomIA.");
         else if (status === "cancelled")
             toast("info", item.record.pending_action === "cancel" ? "Cancelamento confirmado." : "Item descartado.");
         else if (item.kind === "deadline" && googleSynced)
@@ -51,6 +54,8 @@ export function useItemActions(item: ApprovalItem, onResolved?: () => void) {
         confirmCancellation: () => mutation.mutate({ item, status: "cancelled" }),
         busy: mutation.isPending ? (mutation.variables?.status ?? null) : null,
         error: mutation.error?.message ?? null,
+        errorCode: mutation.error instanceof ApiError ? mutation.error.code : null,
+        conflicts: mutation.error instanceof ApiError ? mutation.error.conflicts : [],
     };
 }
 
@@ -103,7 +108,7 @@ export function ActionBar({
             <div className="flex items-center gap-1.5">
                 <Button
                     variant="primary"
-                    className="flex-1"
+                    className={cn("flex-1", confirmedMeeting && "!bg-danger")}
                     onClick={() =>
                         confirmedMeeting || item.record.pending_action === "cancel"
                             ? setConfirmingCancellation(true)
@@ -114,6 +119,8 @@ export function ActionBar({
                 >
                     {actions.busy === "confirmed" ? (
                         <ArrowsClockwiseIcon size={16} className="motion-safe:animate-spin" />
+                    ) : confirmedMeeting ? (
+                        <TrashIcon size={16} weight="bold" />
                     ) : item.kind === "meeting" && calendarConnected ? (
                         <CalendarCheckIcon size={16} weight="bold" />
                     ) : (
@@ -152,6 +159,8 @@ export function ActionBar({
                     meeting={item.record}
                     busy={actions.busy === "confirmed"}
                     error={actions.error}
+                    errorCode={actions.errorCode}
+                    conflicts={actions.conflicts}
                     calendarConnected={calendarConnected}
                     onBack={() => { setReviewingGuests(false); actions.resetError(); }}
                     onConfirm={(options) => actions.confirm(options, () => setReviewingGuests(false))}
@@ -179,9 +188,18 @@ export function ActionBar({
                             Você deseja realmente cancelar {item.kind === "meeting" ? "o evento" : "a tarefa"} <strong>{item.record.title}</strong>
                             {item.kind === "meeting" ? `, agendado para ${formatShortDay(item.record.starts_at)}, ${item.record.all_day ? "dia inteiro" : `às ${formatTime(item.record.starts_at)}`}` : ""}?
                         </p>
+                        {confirmedMeeting && item.kind === "meeting" && (
+                            <p className="mt-2 text-[12.5px] leading-relaxed text-ink-3">
+                                {item.record.calendar_synced
+                                    ? item.record.attendees?.length
+                                        ? `O evento foi criado pela EunomIA na sua agenda; ele será excluído e ${item.record.attendees.length === 1 ? "o convidado recebe" : `os ${item.record.attendees.length} convidados recebem`} o aviso de cancelamento do Google.`
+                                        : "O evento será excluído da sua agenda no Google Calendar."
+                                    : "Esta reunião só existe na EunomIA; nada será alterado no Google."}
+                            </p>
+                        )}
                         <div className="mt-4 flex justify-end gap-2">
                             <Button variant="secondary" onClick={() => setConfirmingCancellation(false)}>Voltar</Button>
-                            <Button variant="primary" onClick={() => { setConfirmingCancellation(false); actions.confirmCancellation(); }}>Confirmar cancelamento</Button>
+                            <Button variant="primary" className="!bg-danger" onClick={() => { setConfirmingCancellation(false); actions.confirmCancellation(); }}>Confirmar cancelamento</Button>
                         </div>
                     </div>
                 </div>

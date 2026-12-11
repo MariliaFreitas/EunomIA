@@ -2,15 +2,20 @@ import { EnvelopeSimpleIcon, XIcon } from "@phosphor-icons/react";
 import { motion } from "motion/react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { toDateInput } from "../lib/format";
+import type { SyncRange } from "../lib/types";
 import { Button, IconButton, cn } from "./ui";
 
-const PRESETS = [7, 15, 30];
+// MEL-05: "1 dia" são as últimas 24 horas; os demais atalhos contam dias civis até hoje.
+const PRESETS = [1, 7, 15, 30];
+const DEFAULT_PRESET = 1;
 
 function daysAgo(days: number) {
     const date = new Date();
     date.setDate(date.getDate() - days);
     return toDateInput(date);
 }
+
+const presetLabel = (days: number) => (days === 1 ? "24 horas" : `${days} dias`);
 
 const shortDate = new Intl.DateTimeFormat("pt-BR", { day: "numeric", month: "short" });
 const formatInputDate = (value: string) =>
@@ -24,11 +29,12 @@ export function ScanSheet({
 }: {
     syncing: boolean;
     error: string | null;
-    onSubmit: (range: { email_since: string; email_until: string }) => void;
+    onSubmit: (range: SyncRange) => void;
     onClose: () => void;
 }) {
     const today = toDateInput(new Date());
-    const [since, setSince] = useState(() => daysAgo(30));
+    const [preset, setPreset] = useState<number | null>(DEFAULT_PRESET);
+    const [since, setSince] = useState(() => daysAgo(DEFAULT_PRESET));
     const [until, setUntil] = useState(today);
     const [runningRange, setRunningRange] = useState<string | null>(null);
     const first = useRef<HTMLButtonElement>(null);
@@ -41,7 +47,12 @@ export function ScanSheet({
     function submit(event: FormEvent) {
         event.preventDefault();
         if (invalid || syncing) return;
-        setRunningRange(`${formatInputDate(since)} a ${formatInputDate(until)}`);
+        if (preset === 1) {
+            setRunningRange("das últimas 24 horas");
+            onSubmit({ email_since: since, email_until: until, last_hours: 24 });
+            return;
+        }
+        setRunningRange(`de ${formatInputDate(since)} a ${formatInputDate(until)}`);
         onSubmit({ email_since: since, email_until: until });
     }
 
@@ -103,7 +114,7 @@ export function ScanSheet({
                             <span className="absolute inset-0 bg-linear-to-r from-transparent via-accent to-transparent motion-safe:animate-shimmer" />
                         </div>
                         <p className="mt-3 text-[13px] font-medium">
-                            Analisando e-mails{runningRange ? ` de ${runningRange}` : ""}
+                            Analisando e-mails{runningRange ? ` ${runningRange}` : ""}
                         </p>
                         <p className="mt-0.5 text-[12.5px] leading-relaxed text-ink-3">
                             Cada conversa passa pela IA, então isso pode levar alguns minutos. Você
@@ -119,9 +130,9 @@ export function ScanSheet({
                             <legend className="mb-2 text-[12.5px] font-medium text-ink-2">
                                 Período rápido
                             </legend>
-                            <div className="flex gap-1.5">
+                            <div className="grid grid-cols-4 gap-1.5">
                                 {PRESETS.map((days, index) => {
-                                    const active = since === daysAgo(days) && until === today;
+                                    const active = preset === days;
                                     return (
                                         <button
                                             key={days}
@@ -129,21 +140,29 @@ export function ScanSheet({
                                             type="button"
                                             aria-pressed={active}
                                             onClick={() => {
+                                                setPreset(days);
                                                 setSince(daysAgo(days));
                                                 setUntil(today);
                                             }}
                                             className={cn(
-                                                "h-8 rounded-full px-3 text-[12.5px] font-medium transition-colors active:translate-y-px",
+                                                "h-8 rounded-full px-1 text-[12.5px] font-medium whitespace-nowrap transition-colors active:translate-y-px",
                                                 active
                                                     ? "bg-ink text-surface"
                                                     : "bg-surface text-ink-2 ring-1 ring-line-strong hover:text-ink",
                                             )}
                                         >
-                                            Últimos {days} dias
+                                            {presetLabel(days)}
                                         </button>
                                     );
                                 })}
                             </div>
+                            <p className="mt-1.5 text-[11.5px] text-ink-3">
+                                {preset === 1
+                                    ? "E-mails recebidos nas últimas 24 horas, até agora."
+                                    : preset
+                                      ? `E-mails de ${formatInputDate(since)} até hoje.`
+                                      : "Período personalizado: dias completos, de De até Até."}
+                            </p>
                         </fieldset>
 
                         <div className="mt-4 grid grid-cols-2 gap-3">
@@ -160,7 +179,7 @@ export function ScanSheet({
                                     className="field"
                                     value={since}
                                     max={until || today}
-                                    onChange={(event) => setSince(event.target.value)}
+                                    onChange={(event) => { setPreset(null); setSince(event.target.value); }}
                                     required
                                 />
                             </div>
@@ -178,7 +197,7 @@ export function ScanSheet({
                                     value={until}
                                     min={since}
                                     max={today}
-                                    onChange={(event) => setUntil(event.target.value)}
+                                    onChange={(event) => { setPreset(null); setUntil(event.target.value); }}
                                     required
                                 />
                             </div>

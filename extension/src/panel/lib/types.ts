@@ -130,8 +130,20 @@ export interface ChatEventRef {
     ends_at?: string;
     status: string;
     source: "eunomia" | "google";
+    kind?: "meeting" | "task";
+    no_date?: boolean;
     all_day?: boolean;
     url?: string | null;
+}
+
+export interface SlotConflict {
+    title: string;
+    starts_at: string;
+    ends_at: string;
+    certainty: "confirmed" | "possible";
+    reason?: string;
+    origin?: "eunomia" | "google";
+    account_email?: string;
 }
 
 export type ChatAction =
@@ -152,6 +164,8 @@ export interface ChatResponse {
     record_type?: "meeting" | "deadline";
     record?: Meeting | Task;
     events?: ChatEventRef[];
+    conflicts?: SlotConflict[];
+    availability_verified?: boolean;
 }
 
 export interface ChatHistory {
@@ -203,6 +217,7 @@ export interface ReconcileResult {
 export interface SyncRange {
     email_since: string;
     email_until: string;
+    last_hours?: number;
 }
 
 export interface SyncResult {
@@ -212,6 +227,7 @@ export interface SyncResult {
     diagnostics?: { scan_id: string; counts: Record<string, number> };
     email_threads_with_events: number;
     pending_items: number;
+    range?: { since: string; until: string; last_hours: number | null };
 }
 
 export interface MeetingPatch {

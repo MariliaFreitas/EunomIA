@@ -9,6 +9,7 @@ import type {
     Meeting,
     MeetingPatch,
     RecordStatus,
+    SlotConflict,
     SyncRange,
     SyncResult,
     Task,
@@ -24,12 +25,17 @@ export const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000")
 export class ApiError extends Error {
     readonly status: number | null;
     readonly offline: boolean;
+    readonly code: string | null;
+    readonly conflicts: SlotConflict[];
 
-    constructor(message: string, status: number | null = null, offline = false) {
+    constructor(message: string, status: number | null = null, offline = false, code: string | null = null,
+        conflicts: SlotConflict[] = []) {
         super(message);
         this.name = "ApiError";
         this.status = status;
         this.offline = offline;
+        this.code = code;
+        this.conflicts = conflicts;
     }
 }
 
@@ -45,6 +51,16 @@ function toApiError(error: unknown): ApiError {
     }
     const detail: unknown = error.response.data?.detail;
     if (typeof detail === "string") return new ApiError(detail, error.response.status);
+    if (detail && typeof detail === "object" && !Array.isArray(detail) && "message" in detail) {
+        const structured = detail as { message: unknown; code?: unknown; conflicts?: unknown };
+        return new ApiError(
+            String(structured.message),
+            error.response.status,
+            false,
+            typeof structured.code === "string" ? structured.code : null,
+            Array.isArray(structured.conflicts) ? (structured.conflicts as SlotConflict[]) : [],
+        );
+    }
     if (Array.isArray(detail)) {
         const messages = detail
             .map((item) =>
@@ -96,7 +112,7 @@ export const api = {
     setMeetingStatus: (
         id: string,
         status: Extract<RecordStatus, "pending" | "confirmed" | "cancelled" | "rejected">,
-        options: { attendees?: string[]; calendar_account?: string } = {},
+        options: { attendees?: string[]; calendar_account?: string; acknowledge_conflicts?: boolean } = {},
     ) =>
         http
             .patch<{
