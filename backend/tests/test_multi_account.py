@@ -290,3 +290,135 @@ class TaskAccountTests(TempDatabase):
                 patch("app.calendar_sync.build", side_effect=build):
             self.assertEqual(reconcile_tasks()["completed"], 1)
         self.assertEqual(asked, [("b@exemplo.test", "gt-b")])
+
+
+def http_error(status):
+    from googleapiclient.errors import HttpError
+    from httplib2 import Response
+    return HttpError(Response({"status": status}), b"{}")
+
+
+class LegacyTaskAccountTests(TempDatabase):
+    """Tarefas criadas antes do registro da conta (provider_account vazio)."""
+
+    def setUp(self):
+        super().setUp()
+        self.remote = {}  # conta -> {id da tarefa: resposta ou código de erro}
+        self.asked = []
+
+        def credentials(email=None):
+            mock = MagicMock()
+            mock.email = email
+            mock.has_scopes.return_value = True
+            return mock
+
+        def build(*args, credentials):
+            service = MagicMock()
+
+            def get(tasklist, task):
+                self.asked.append((credentials.email, task))
+                answer = self.remote.get(credentials.email, {}).get(task, 404)
+                request = MagicMock()
+                if isinstance(answer, int):
+                    request.execute.side_effect = http_error(answer)
+                else:
+                    request.execute.return_value = dict(answer)
+                return request
+
+            service.tasks.return_value.get.side_effect = get
+            return service
+
+        for item in (patch("app.calendar_sync.google_credentials", side_effect=credentials),
+                     patch("app.calendar_sync.build", side_effect=build)):
+            item.start()
+            self.addCleanup(item.stop)
+        self.task = str(uuid4())
+        with connect() as db:
+            db.execute("""INSERT INTO tasks(id,user_id,title,description,status,source,provider_id)
+                          VALUES (?,'demo','Enviar indicadores','','confirmed','email','gt-1')""", (self.task,))
+
+    def row(self):
+        with connect() as db:
+            return dict(db.execute("SELECT status, title, provider_account, provider_link FROM tasks WHERE id=?",
+                                   (self.task,)).fetchone())
+
+    def test_task_found_in_one_account_is_linked_to_it(self):
+        connect_accounts(("a@exemplo.test", SCOPES), ("z@exemplo.test", SCOPES))
+        self.remote["z@exemplo.test"] = {"gt-1": {"id": "gt-1", "title": "Enviar indicadores", "status": "completed"}}
+        summary = reconcile_tasks()
+        self.assertEqual((summary["identified"], summary["completed"]), (1, 1))
+        self.assertEqual(self.row(), {"status": "done", "title": "Enviar indicadores",
+                                      "provider_account": "z@exemplo.test", "provider_link": ""})
+        self.asked.clear()
+        reconcile_tasks()
+        self.assertEqual(self.asked, [("z@exemplo.test", "gt-1")])
+
+    def test_changing_the_default_account_does_not_redirect_the_task(self):
+        """A conta "a" vira a primeira em ordem alfabética; a tarefa continua lida apenas onde existe."""
+        connect_accounts(("z@exemplo.test", SCOPES))
+        self.remote["z@exemplo.test"] = {"gt-1": {"id": "gt-1", "title": "Enviar indicadores", "status": "needsAction"}}
+        reconcile_tasks()
+        connect_accounts(("a@exemplo.test", SCOPES))
+        self.remote["a@exemplo.test"] = {"gt-1": 404}
+        self.asked.clear()
+        reconcile_tasks()
+        self.assertEqual(self.asked, [("z@exemplo.test", "gt-1")])
+        self.assertEqual(self.row()["status"], "confirmed")
+
+    def test_task_missing_everywhere_is_unverified_not_deleted(self):
+        connect_accounts(("a@exemplo.test", SCOPES), ("b@exemplo.test", SCOPES))
+        summary = reconcile_tasks()
+        self.assertEqual((summary["unverified"], summary["deleted"]), (1, 0))
+        self.assertEqual(self.row()["status"], "confirmed")
+        self.assertEqual(self.row()["provider_link"], "unverified")
+        history = self.client.get("/api/tasks/history").json()["tasks"]
+        self.assertTrue(history[0]["google_link_unverified"])
+
+    def test_disconnected_original_account_then_reconnection(self):
+        connect_accounts(("a@exemplo.test", SCOPES))
+        self.remote["c@exemplo.test"] = {"gt-1": {"id": "gt-1", "title": "Enviar indicadores (revisado)", "status": "needsAction"}}
+        reconcile_tasks()
+        self.assertEqual(self.row()["provider_link"], "unverified")
+        self.assertEqual(self.row()["title"], "Enviar indicadores")
+        connect_accounts(("c@exemplo.test", SCOPES))
+        reconcile_tasks()
+        self.assertEqual(self.row(), {"status": "confirmed", "title": "Enviar indicadores (revisado)",
+                                      "provider_account": "c@exemplo.test", "provider_link": ""})
+
+    def test_recorded_account_disconnected_is_not_queried_elsewhere(self):
+        connect_accounts(("a@exemplo.test", SCOPES))
+        with connect() as db:
+            db.execute("UPDATE tasks SET provider_account='c@exemplo.test' WHERE id=?", (self.task,))
+        with patch("app.calendar_sync.google_credentials", return_value=None):
+            reconcile_tasks()
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.row()["status"], "confirmed")
+
+    def test_same_identifier_in_two_accounts_stays_unverified(self):
+        connect_accounts(("a@exemplo.test", SCOPES), ("b@exemplo.test", SCOPES))
+        self.remote["a@exemplo.test"] = {"gt-1": {"id": "gt-1", "title": "Outra tarefa", "status": "completed"}}
+        self.remote["b@exemplo.test"] = {"gt-1": {"id": "gt-1", "title": "Enviar indicadores", "status": "needsAction"}}
+        summary = reconcile_tasks()
+        self.assertEqual((summary["unverified"], summary["completed"]), (1, 0))
+        self.assertEqual(self.row()["status"], "confirmed")
+        self.assertEqual(self.row()["provider_account"], "")
+
+    def test_an_account_that_cannot_answer_keeps_the_task_unverified(self):
+        connect_accounts(("a@exemplo.test", SCOPES), ("b@exemplo.test", SCOPES))
+        self.remote["a@exemplo.test"] = {"gt-1": 500}
+        self.remote["b@exemplo.test"] = {"gt-1": {"id": "gt-1", "title": "Enviar indicadores", "status": "completed"}}
+        reconcile_tasks()
+        self.assertEqual(self.row()["status"], "confirmed")
+        self.assertEqual(self.row()["provider_link"], "unverified")
+
+    def test_task_without_recoverable_origin_and_no_accounts(self):
+        reconcile_tasks()
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.row()["status"], "confirmed")
+
+    def test_migration_is_idempotent_and_keeps_existing_tasks(self):
+        from app.db import initialize_database
+        initialize_database()
+        initialize_database()
+        self.assertEqual(self.row()["provider_account"], "")
+        self.assertEqual(self.row()["status"], "confirmed")

@@ -266,8 +266,11 @@ def initialize_database():
         if "timeline_json" not in task_columns:
             connection.execute("ALTER TABLE tasks ADD COLUMN timeline_json TEXT NOT NULL DEFAULT '[]'")
         if "provider_account" not in task_columns:
-            # Conta Google em que a tarefa foi criada; vazio para tarefas anteriores (conta padrão).
+            # Conta Google em que a tarefa foi criada; vazio para tarefas anteriores, até a conta ser identificada.
             connection.execute("ALTER TABLE tasks ADD COLUMN provider_account TEXT NOT NULL DEFAULT ''")
+        if "provider_link" not in task_columns:
+            # '' = vínculo sem pendência; 'unverified' = tarefa antiga cuja conta Google ainda não foi identificada.
+            connection.execute("ALTER TABLE tasks ADD COLUMN provider_link TEXT NOT NULL DEFAULT ''")
         connection.execute("CREATE TABLE IF NOT EXISTS user_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
 
         email_columns = {

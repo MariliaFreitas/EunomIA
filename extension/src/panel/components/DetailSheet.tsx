@@ -9,6 +9,7 @@ import {
     PencilSimpleIcon,
     UserIcon,
     UsersIcon,
+    WarningIcon,
     type Icon,
 } from "@phosphor-icons/react";
 import { OriginSection } from "./OriginSection";
@@ -28,7 +29,7 @@ import {
     STATUS_LABEL,
 } from "../lib/format";
 import { useRestoreMeeting } from "../lib/queries";
-import type { ApprovalItem } from "../lib/types";
+import type { ApprovalItem, TaskHistory } from "../lib/types";
 import { EditForm } from "./EditForm";
 import { ActionBar, Assumptions, ConflictNote, useItemActions } from "./item-parts";
 import { Button, Pill, type Tone } from "./ui";
@@ -200,6 +201,19 @@ export function DetailSheet({
                                             : <span className="text-ink-3">Nenhum convidado</span>}
                                     </Row>
                                 </>
+                            )}
+                            {item.kind === "deadline" && "provider_account" in item.record && (item.record as TaskHistory).provider_account && (
+                                <Row icon={CalendarCheckIcon} label="Criada no Google Tasks de">
+                                    {(item.record as TaskHistory).provider_account}
+                                </Row>
+                            )}
+                            {item.kind === "deadline" && (item.record as TaskHistory).google_link_unverified && (
+                                <Row icon={WarningIcon} label="Vínculo com o Google">
+                                    <span className="text-warn">
+                                        Não verificado: não foi possível confirmar em qual conta Google esta tarefa foi criada.
+                                        Conclusões e exclusões feitas no Google só serão refletidas quando a conta original estiver conectada.
+                                    </span>
+                                </Row>
                             )}
                             {item.record.inbox_email && (
                                 <Row icon={EnvelopeSimpleIcon} label="Caixa de entrada">

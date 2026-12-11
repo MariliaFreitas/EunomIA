@@ -179,7 +179,8 @@ class GoogleTasksSyncTests(ChatScenarioBase):
         super().setUp()
         self.task = self.add_task("Revisar contrato", at(18, day=DAY - timedelta(days=3)), status="confirmed")
         with connect() as connection:
-            connection.execute("UPDATE tasks SET provider_id='gt-1' WHERE id=?", (self.task,))
+            # Tarefa criada nesta versão: a conta de criação fica registrada.
+            connection.execute("UPDATE tasks SET provider_id='gt-1', provider_account='a@ex.com' WHERE id=?", (self.task,))
         self.remote = {"id": "gt-1", "title": "Revisar contrato", "status": "needsAction", "due": "2031-05-11T00:00:00.000Z"}
         service = MagicMock()
 

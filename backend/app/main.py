@@ -218,7 +218,7 @@ def task_history():
             """
             SELECT id, title, description, responsible, due_at,
                    deadline_reference, inferred_fields, sender, inbox_email, status, source,
-                   provider_id
+                   provider_id, provider_account, provider_link
             FROM tasks
             WHERE user_id = 'demo'
               AND status NOT IN ('pending', 'detected')
@@ -233,9 +233,10 @@ def task_history():
                 **{
                     key: value
                     for key, value in dict(row).items()
-                    if key != "provider_id"
+                    if key not in {"provider_id", "provider_link"}
                 },
                 "google_tasks_synced": bool(row["provider_id"]),
+                "google_link_unverified": row["provider_link"] == "unverified",
                 "has_origin": row["source"] == "email",
                 "inferred_fields": json.loads(row["inferred_fields"] or "[]"),
             }

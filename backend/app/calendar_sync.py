@@ -162,44 +162,93 @@ def reconcile_tasks() -> dict:
     summary = {"checked": 0, "completed": 0, "reopened": 0, "deleted": 0, "updated": 0, "errors": 0}
     with connect() as connection:
         rows = connection.execute(
-            """SELECT id, title, due_at, status, provider_id, provider_account FROM tasks WHERE user_id=? AND status IN ('confirmed','done')
+            """SELECT id, title, due_at, status, provider_id, provider_account, provider_link FROM tasks WHERE user_id=? AND status IN ('confirmed','done')
                AND pending_action IS NULL AND provider_id IS NOT NULL AND provider_id != ''""",
             (USER_ID,),
         ).fetchall()
     if not rows:
         return summary
     services: dict[str, object] = {}
+    summary["unverified"] = 0
+    summary["identified"] = 0
 
     def service_for(account: str):
-        # Cada tarefa é lida na conta em que foi criada; tarefas antigas, sem conta registrada, na conta padrão.
+        # Cada tarefa é lida somente na conta em que foi criada.
         if account not in services:
             try:
-                credentials = google_credentials(account or None)
+                credentials = google_credentials(account)
             except (GoogleAuthError, OSError):
                 credentials = None
             usable = credentials is not None and credentials.has_scopes([TASKS_SCOPE])
             services[account] = build("tasks", "v1", credentials=credentials) if usable else None
         return services[account]
 
-    tz = scan_timezone()
-    with connect() as connection:
-        for row in rows:
-            service = service_for(row["provider_account"] or "")
+    entries = google_account_entries()
+    accounts = [account["account_email"] for account in entries if account["account_email"]]
+    # Integração antiga de conta única, sem e-mail registrado: é a única conta possível.
+    single_legacy = not accounts and len(entries) == 1
+
+    def identify(row):
+        """Tarefa criada antes do registro da conta: procura o mesmo ID em cada conta conectada.
+
+        Só há vínculo quando o ID aparece em exatamente uma conta e todas as contas responderam. Ausência em todas
+        as contas não prova exclusão: a tarefa pode estar numa conta desconectada.
+        """
+        found, inconclusive = [], not accounts
+        for account in accounts:
+            service = service_for(account)
             if service is None:
-                # Conta desconectada ou sem permissão: não há como saber o estado; nada é alterado.
+                inconclusive = True
                 continue
-            summary["checked"] += 1
             try:
                 remote = service.tasks().get(tasklist="@default", task=row["provider_id"]).execute()
             except HttpError as error:
-                if error.resp.status in {404, 410}:
-                    remote = {"deleted": True}
-                else:
+                if error.resp.status not in {404, 410}:
+                    inconclusive = True
+                continue
+            except (GoogleAuthError, OSError):
+                inconclusive = True
+                continue
+            if not remote.get("deleted"):
+                found.append((account, remote))
+        if len(found) == 1 and not inconclusive:
+            return found[0]
+        return None, None
+
+    tz = scan_timezone()
+    with connect() as connection:
+        for row in rows:
+            account = row["provider_account"] or ""
+            if not account and not single_legacy:
+                account, remote = identify(row)
+                if account is None:
+                    if row["provider_link"] != "unverified":
+                        connection.execute("UPDATE tasks SET provider_link='unverified' WHERE id=?", (row["id"],))
+                        _audit(connection, "deadline", row["id"], "google_account_unverified", row["status"], row["status"])
+                    summary["unverified"] += 1
+                    continue
+                connection.execute("UPDATE tasks SET provider_account=?, provider_link='' WHERE id=?", (account, row["id"]))
+                _audit(connection, "deadline", row["id"], "google_account_identified", row["status"], row["status"],
+                       {"account": account})
+                summary["identified"] += 1
+                summary["checked"] += 1
+            else:
+                service = service_for(account or None) if single_legacy and not account else service_for(account)
+                if service is None:
+                    # Conta desconectada ou sem permissão: não há como saber o estado; nada é alterado.
+                    continue
+                summary["checked"] += 1
+                try:
+                    remote = service.tasks().get(tasklist="@default", task=row["provider_id"]).execute()
+                except HttpError as error:
+                    if error.resp.status in {404, 410}:
+                        remote = {"deleted": True}
+                    else:
+                        summary["errors"] += 1
+                        continue
+                except (GoogleAuthError, OSError):
                     summary["errors"] += 1
                     continue
-            except (GoogleAuthError, OSError):
-                summary["errors"] += 1
-                continue
             if remote.get("deleted"):
                 connection.execute("UPDATE tasks SET status='cancelled' WHERE id=? AND status IN ('confirmed','done')", (row["id"],))
                 _audit(connection, "deadline", row["id"], "deleted_in_google", row["status"], "cancelled")

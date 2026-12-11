@@ -59,6 +59,10 @@ export interface Task {
 
 export interface TaskHistory extends Task {
     google_tasks_synced: boolean;
+    /** Conta Google em que a tarefa foi criada; vazia em tarefas anteriores ainda não identificadas. */
+    provider_account?: string;
+    /** Tarefa antiga cuja conta Google ainda não foi identificada; seu estado no Google não é verificado. */
+    google_link_unverified?: boolean;
 }
 
 export interface GoogleStatus {
