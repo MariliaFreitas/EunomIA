@@ -147,10 +147,18 @@ function AttentionCard({
     );
 }
 
+export function skippedAccounts(result: SyncResult) {
+    const failed = result.account_errors ?? [];
+    if (!failed.length) return "";
+    const names = failed.map((item) => item.account_email).join(", ");
+    return failed.length === 1 ? ` A conta ${names} não foi lida. ${failed[0].message}` : ` As contas ${names} não foram lidas; reconecte-as em Contas.`;
+}
+
 export function scanSummary(result: SyncResult) {
     const counts = result.diagnostics?.counts;
-    if (!counts) return `Última varredura: ${plural(result.emails, "e-mail analisado", "e-mails analisados")}, ${plural(result.email_threads_with_events, "item encontrado", "itens encontrados")}.`;
-    return `${plural(result.emails, "e-mail", "e-mails")} em ${plural(result.threads ?? 0, "conversa", "conversas")}: ${plural(counts.identified_meetings ?? 0, "reunião", "reuniões")} e ${plural(counts.identified_tasks ?? 0, "tarefa", "tarefas")} identificadas; ${plural(result.pending_items, "nova pendência", "novas pendências")}.`;
+    const skipped = skippedAccounts(result);
+    if (!counts) return `Última varredura: ${plural(result.emails, "e-mail analisado", "e-mails analisados")}, ${plural(result.email_threads_with_events, "item encontrado", "itens encontrados")}.${skipped}`;
+    return `${plural(result.emails, "e-mail", "e-mails")} em ${plural(result.threads ?? 0, "conversa", "conversas")}: ${plural(counts.identified_meetings ?? 0, "reunião", "reuniões")} e ${plural(counts.identified_tasks ?? 0, "tarefa", "tarefas")} identificadas; ${plural(result.pending_items, "nova pendência", "novas pendências")}.${skipped}`;
 }
 
 function ScanCard({

@@ -101,8 +101,13 @@ def fake_delete(provider_id, calendar_id="primary", account_email=None):
 
 def fake_sync(since, until, account_email=None, *, since_at=None):
     log["sync"].append({"since": since.isoformat(), "until": until.isoformat(), "since_at": since_at.isoformat() if since_at else None})
-    return {"emails": 4, "threads": 3, "email_threads_with_events": 0, "pending_items": 0,
-            "skipped": {}, "accounts_scanned": 1}
+    result = {"emails": 4, "threads": 3, "email_threads_with_events": 0, "pending_items": 0,
+              "skipped": {}, "accounts_scanned": 1, "account_errors": []}
+    if len(log["sync"]) > 1:
+        # Segunda varredura: uma das contas está com a autorização expirada e as demais seguem normalmente.
+        result["account_errors"] = [{"account_email": "b@ex.com",
+                                     "message": "A autorização desta conta expirou ou foi revogada. Reconecte a conta para incluí-la na varredura."}]
+    return result
 
 
 def fake_agenda(start_day=None):
@@ -193,6 +198,15 @@ window.addEventListener('load',async()=>{
   const sync=(await stats()).sync.at(-1);
   check(sync&&sync.since_at,'MEL-05 backend não recebeu janela de 24 horas: '+JSON.stringify(sync));
   steps.push('MEL-05 24h padrão, reabertura e intervalo enviado');
+
+  // Várias contas: varredura parcial informa qual conta não foi lida, sem esconder o resultado das demais.
+  document.querySelector('[aria-label="Varrer e-mails"]').click();
+  await wait(()=>preset('24 horas'),'Varredura não reabriu');
+  button('Iniciar varredura').click();
+  await wait(()=>has('A conta b@ex.com não foi lida'),'Conta com falha não informada após a varredura');
+  check(has('4 e-mails analisados'),'Resultado das contas lidas não exibido junto do aviso');
+  await shot('contas-varredura-parcial');
+  steps.push('Varredura parcial com conta expirada informada no painel');
 
   // BUG-01: conflito surgido no Google depois da sugestão bloqueia a criação até decisão explícita.
   tab('Aprovações').click();

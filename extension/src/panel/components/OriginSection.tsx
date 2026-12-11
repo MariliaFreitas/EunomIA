@@ -29,6 +29,7 @@ const ANALYSIS_LABEL: Record<NonNullable<RecordOrigin["attachments"][number]["an
     too_large: "Grande demais para leitura",
     unreadable: "Não foi possível ler",
     skipped_limit: "Não lido (limite por conversa)",
+    embedded_image: "Imagem do corpo do e-mail (não analisada)",
 };
 
 const personName = (author: string) => author.replace(/<[^>]+>/, "").replace(/"/g, "").trim() || author;

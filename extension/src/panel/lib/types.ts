@@ -199,7 +199,7 @@ export interface RecordOrigin {
         filename: string;
         mime_type: string;
         size: number;
-        analysis: "analyzed" | "unsupported" | "too_large" | "unreadable" | "skipped_limit" | null;
+        analysis: "analyzed" | "unsupported" | "too_large" | "unreadable" | "skipped_limit" | "embedded_image" | null;
         received_at: string;
         sender: string;
         url: string | null;
@@ -225,6 +225,8 @@ export interface SyncResult {
     emails: number;
     threads?: number;
     accounts_scanned?: number;
+    /** Contas que não puderam ser lidas nesta varredura; as demais foram processadas normalmente. */
+    account_errors?: { account_email: string; message: string }[];
     diagnostics?: { scan_id: string; counts: Record<string, number> };
     email_threads_with_events: number;
     pending_items: number;

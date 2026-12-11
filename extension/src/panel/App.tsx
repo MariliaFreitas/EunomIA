@@ -9,7 +9,7 @@ import { Composer } from "./components/Composer";
 import { ConversationView } from "./components/Conversation";
 import { DetailSheet } from "./components/DetailSheet";
 import { Header } from "./components/Header";
-import { OverviewView } from "./components/Overview";
+import { OverviewView, skippedAccounts } from "./components/Overview";
 import { ScanSheet } from "./components/ScanSheet";
 import { Tabs, type TabId } from "./components/Tabs";
 import { ToastProvider, useToast } from "./components/Toast";
@@ -153,17 +153,18 @@ function Panel({ google }: { google: ReturnType<typeof useGoogleConnect> }) {
             onSuccess: (result) => {
                 setLastSync(result);
                 setScanOpen(false);
+                const skipped = skippedAccounts(result);
                 if (result.pending_items > 0) {
                     setApprovalFilter("pending");
                     setTab("approvals");
                     toast(
-                        "ok",
-                        `Varredura concluída: ${plural(result.pending_items, "item aguardando", "itens aguardando")} aprovação.`,
+                        skipped ? "danger" : "ok",
+                        `Varredura concluída: ${plural(result.pending_items, "item aguardando", "itens aguardando")} aprovação.${skipped}`,
                     );
                 } else {
                     toast(
-                        "info",
-                        `Varredura concluída: ${plural(result.emails, "e-mail analisado", "e-mails analisados")} e nenhum compromisso novo.`,
+                        skipped ? "danger" : "info",
+                        `Varredura concluída: ${plural(result.emails, "e-mail analisado", "e-mails analisados")} e nenhum compromisso novo.${skipped}`,
                     );
                 }
             },
