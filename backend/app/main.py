@@ -27,6 +27,9 @@ from .google_integration import (
     create_calendar_event,
     create_google_task,
     tasks_account,
+    TaskAccountError,
+    tasks_default_account,
+    set_tasks_default_account,
     delete_calendar_event,
     finish_oauth,
     integration_status,
@@ -96,6 +99,10 @@ class EventReviewRequest(BaseModel):
 
 class TaskReviewRequest(BaseModel):
     status: Literal["pending", "rejected", "done", "confirmed", "cancelled"] | None = None
+    # Conta Google escolhida pelo usuário para criar a tarefa; outra conta que não a de origem exige confirmação.
+    target_account: str | None = None
+    confirm_other_account: bool = False
+    remember_account: bool = False
     title: str | None = None
     description: str | None = None
     responsible: str | None = None
@@ -133,13 +140,13 @@ def _task_response(row) -> dict:
 
 
 def _audit_decision(connection, record_type: str, record_id: str, action: str,
-                    previous_status: str | None, new_status: str | None) -> None:
+                    previous_status: str | None, new_status: str | None, details: dict | None = None) -> None:
     connection.execute(
         """INSERT INTO decision_history(
                user_id, record_type, record_id, action, previous_status,
                new_status, details_json, created_at
-           ) VALUES ('demo', ?, ?, ?, ?, ?, '{}', ?)""",
-        (record_type, record_id, action, previous_status, new_status,
+           ) VALUES ('demo', ?, ?, ?, ?, ?, ?, ?)""",
+        (record_type, record_id, action, previous_status, new_status, json.dumps(details or {}, ensure_ascii=False),
          datetime.now(ZoneInfo("America/Fortaleza")).isoformat()),
     )
 
@@ -796,7 +803,7 @@ def review_or_complete_task(task_id: UUID, request: TaskReviewRequest):
         if request.status == "confirmed":
             task = connection.execute(
                 """
-                SELECT id, title, description, due_at, inbox_email
+                SELECT id, title, description, due_at, inbox_email, source
                 FROM tasks
                 WHERE id = ? AND user_id = 'demo'
                   AND status IN ('pending', 'detected')
@@ -809,7 +816,12 @@ def review_or_complete_task(task_id: UUID, request: TaskReviewRequest):
                     detail="Este prazo não pode ser confirmado neste estado.",
                 )
             try:
-                account = tasks_account(task["inbox_email"])
+                decision = tasks_account(task["inbox_email"], source=task["source"], requested=request.target_account,
+                                         confirm_other=request.confirm_other_account)
+            except TaskAccountError as error:
+                raise HTTPException(status_code=409, detail=error.detail()) from error
+            account = decision["account"]
+            try:
                 google_task_id = create_google_task(
                     account_email=account,
                     title=task["title"],
@@ -857,11 +869,18 @@ def review_or_complete_task(task_id: UUID, request: TaskReviewRequest):
             )
             if result.rowcount == 0:
                 raise HTTPException(status_code=409, detail="O prazo foi alterado. Atualize a tela.")
-            _audit_decision(connection, "deadline", str(task_id), "confirmed", None, "confirmed")
+            _audit_decision(connection, "deadline", str(task_id), "confirmed", None, "confirmed",
+                            {"account": account or "", "origin_accounts": decision["origin"],
+                             "cross_account": decision["cross_account"]})
+            if request.remember_account and account and not decision["origin"]:
+                set_tasks_default_account(account, connection)
             return {
                 "id": str(task_id),
                 "status": "confirmed",
                 "google_tasks_synced": bool(google_task_id),
+                "account": account or "",
+                "origin_accounts": decision["origin"],
+                "cross_account": decision["cross_account"],
             }
     with connect() as connection:
         result = connection.execute(
@@ -1087,6 +1106,30 @@ def calendar_reconcile():
         raise HTTPException(status_code=401, detail=str(error)) from error
 
 
+class TaskSettingsRequest(BaseModel):
+    tasks_default_account: str = ""
+
+
+@app.get("/api/settings")
+@account_operation
+def get_settings():
+    return {"tasks_default_account": tasks_default_account()}
+
+
+@app.put("/api/settings")
+@account_operation
+def update_settings(request: TaskSettingsRequest):
+    email = request.tasks_default_account.strip()
+    if email:
+        connected = {account["email"].casefold(): account for account in integration_status()["accounts"] if account.get("email")}
+        account = connected.get(email.casefold())
+        if account is None or not account["tasks_connected"]:
+            raise HTTPException(status_code=422, detail="Escolha uma conta conectada com permissão do Google Tasks.")
+        email = account["email"]
+    set_tasks_default_account(email)
+    return {"tasks_default_account": email}
+
+
 @app.get("/api/integrations/google/status")
 @account_operation
 def google_status():
@@ -1095,9 +1138,9 @@ def google_status():
 
 @app.get("/api/integrations/google/auth")
 @account_operation
-def google_auth():
+def google_auth(account: str | None = None):
     try:
-        return RedirectResponse(begin_oauth())
+        return RedirectResponse(begin_oauth(account))
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 

@@ -246,7 +246,7 @@ def _client_config() -> dict:
 
 
 @account_operation
-def begin_oauth() -> str:
+def begin_oauth(login_hint: str | None = None) -> str:
     flow = Flow.from_client_config(
         _client_config(),
         scopes=SCOPES,
@@ -254,10 +254,13 @@ def begin_oauth() -> str:
 
     flow.redirect_uri = oauth_redirect_uri()
 
+    # login_hint só sugere a conta na tela do Google; quem escolhe a conta continua sendo o usuário.
+    hint = {"login_hint": login_hint} if login_hint and re.fullmatch(r"[^@\s]{1,64}@[^@\s]{1,255}", login_hint) else {}
     authorization_url, state = flow.authorization_url(
         access_type="offline",
         include_granted_scopes="true",
         prompt="consent select_account",
+        **hint,
     )
 
     with connect() as connection:
@@ -577,24 +580,99 @@ def delete_calendar_event(provider_id: str, calendar_id: str = "primary", accoun
         raise
 
 
-def tasks_account(inboxes: str = "") -> str | None:
-    """Conta em que o prazo deve ser criado: a caixa que recebeu o e-mail, se tiver permissão do Google Tasks.
+class TaskAccountError(ValueError):
+    """A conta de destino da tarefa precisa de uma decisão do usuário."""
 
-    Sem caixa de origem autorizada, usa a primeira conta conectada com essa permissão. Retorna None quando não há
-    contas identificadas por e-mail (integração antiga de conta única).
+    def __init__(self, code: str, message: str, origin: list[str], options: list[str], origin_connected: list[str]):
+        super().__init__(message)
+        self.code = code
+        self.origin = origin
+        self.options = options
+        self.origin_connected = origin_connected
+
+    def detail(self) -> dict:
+        return {"code": self.code, "message": str(self), "origin_accounts": self.origin,
+                "options": self.options, "origin_connected": self.origin_connected}
+
+
+def tasks_default_account() -> str:
+    with connect() as connection:
+        row = connection.execute("SELECT value FROM user_settings WHERE key='tasks_default_account'").fetchone()
+    return row["value"] if row else ""
+
+
+def set_tasks_default_account(email: str, connection=None) -> None:
+    if connection is None:
+        with connect() as own:
+            return set_tasks_default_account(email, own)
+    if email:
+        connection.execute("INSERT INTO user_settings(key, value) VALUES ('tasks_default_account', ?) "
+                           "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (email,))
+    else:
+        connection.execute("DELETE FROM user_settings WHERE key='tasks_default_account'")
+
+
+def tasks_account(inboxes: str = "", *, source: str = "email", requested: str | None = None,
+                  confirm_other: bool = False) -> dict:
+    """Decide em que conta Google o prazo será criado. Nunca escolhe sozinho uma conta diferente da origem.
+
+    - Prazo de e-mail: vai para a caixa que recebeu a mensagem. Se ela não tiver permissão do Google Tasks, a criação
+      para e o usuário pode reconectar a conta ou escolher outra conta, com confirmação explícita.
+    - Prazo sem caixa de origem: usa a conta escolhida, a preferência configurada ou a única conta autorizada; com
+      mais de uma conta possível, pede a escolha.
+
+    Retorna {"account": e-mail ou None, "origin": [...], "cross_account": bool}. account None indica a integração
+    antiga de conta única, sem e-mail identificado.
     """
     accounts = [account for account in integration_status()["accounts"] if account.get("email")]
-    allowed = [account["email"] for account in accounts if account["tasks_connected"]]
+    origin = [inbox.strip() for inbox in (inboxes or "").split(",") if inbox.strip()]
     if not accounts:
-        return None
-    if not allowed:
-        raise ValueError("Reconecte sua conta Google para autorizar o acesso ao Google Tasks.")
-    wanted = [inbox.strip().casefold() for inbox in (inboxes or "").split(",") if inbox.strip()]
-    for inbox in wanted:
-        for email in allowed:
-            if email.casefold() == inbox:
-                return email
-    return allowed[0]
+        return {"account": None, "origin": origin, "cross_account": False}
+    by_key = {account["email"].casefold(): account for account in accounts}
+    authorized = [account["email"] for account in accounts if account["tasks_connected"]]
+    origin_connected = [by_key[item.casefold()]["email"] for item in origin if item.casefold() in by_key]
+    origin_authorized = [email for email in origin_connected if by_key[email.casefold()]["tasks_connected"]]
+    chosen = None
+    if requested:
+        account = by_key.get(requested.casefold())
+        if account is None:
+            raise TaskAccountError("tasks_account_unavailable", "A conta escolhida não está mais conectada. Atualize o painel.",
+                                   origin, authorized, origin_connected)
+        if not account["tasks_connected"]:
+            raise TaskAccountError("tasks_account_unauthorized",
+                                   f"A conta {account['email']} não autorizou o Google Tasks. Reconecte-a para conceder a permissão.",
+                                   origin, authorized, origin_connected)
+        chosen = account["email"]
+
+    if origin:
+        if chosen and chosen.casefold() in {email.casefold() for email in origin_authorized}:
+            return {"account": chosen, "origin": origin, "cross_account": False}
+        if chosen:
+            if not confirm_other:
+                raise TaskAccountError("tasks_account_confirmation",
+                                       f"Esta tarefa veio de {', '.join(origin)}. Confirme que deseja criá-la em {chosen}.",
+                                       origin, authorized, origin_connected)
+            return {"account": chosen, "origin": origin, "cross_account": True}
+        if origin_authorized:
+            return {"account": origin_authorized[0], "origin": origin, "cross_account": False}
+        reason = ("não autorizou o Google Tasks" if origin_connected else "não está conectada à EunomIA")
+        raise TaskAccountError("tasks_account_unauthorized",
+                               f"A conta de origem ({', '.join(origin)}) {reason}. Reconecte essa conta ou escolha outra conta de destino.",
+                               origin, authorized, origin_connected)
+
+    if chosen:
+        return {"account": chosen, "origin": [], "cross_account": False}
+    if not authorized:
+        raise TaskAccountError("tasks_account_unauthorized",
+                               "Nenhuma conta conectada autorizou o Google Tasks. Reconecte uma conta para conceder a permissão.",
+                               [], [], [])
+    preference = tasks_default_account() if source != "email" else ""
+    if preference and preference.casefold() in {email.casefold() for email in authorized}:
+        return {"account": by_key[preference.casefold()]["email"], "origin": [], "cross_account": False}
+    if len(authorized) == 1:
+        return {"account": authorized[0], "origin": [], "cross_account": False}
+    raise TaskAccountError("tasks_account_required", "Escolha em qual conta Google esta tarefa será criada.",
+                           [], authorized, [])
 
 
 def create_google_task(

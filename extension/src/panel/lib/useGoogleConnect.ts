@@ -29,14 +29,16 @@ export function useGoogleConnect(onConnected: () => void) {
         return () => chrome.windows.onRemoved.removeListener(listener);
     }, [windowId]);
 
-    async function connect() {
+    /** account sugere a conta na tela do Google (reconectar a conta de origem); a escolha final é do usuário. */
+    async function connect(account?: string) {
         setOriginalConnection(data?.google.connection_id);
+        const url = account ? `${api.googleAuthUrl}?account=${encodeURIComponent(account)}` : api.googleAuthUrl;
         if (typeof chrome === "undefined" || !chrome.windows?.create) {
-            window.open(api.googleAuthUrl, "_blank", "noopener");
+            window.open(url, "_blank", "noopener");
             return;
         }
         const created = await chrome.windows.create({
-            url: api.googleAuthUrl,
+            url,
             type: "popup",
             width: 520,
             height: 720,

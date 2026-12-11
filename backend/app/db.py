@@ -268,6 +268,7 @@ def initialize_database():
         if "provider_account" not in task_columns:
             # Conta Google em que a tarefa foi criada; vazio para tarefas anteriores (conta padrão).
             connection.execute("ALTER TABLE tasks ADD COLUMN provider_account TEXT NOT NULL DEFAULT ''")
+        connection.execute("CREATE TABLE IF NOT EXISTS user_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
 
         email_columns = {
             row["name"] for row in connection.execute("PRAGMA table_info(emails)")

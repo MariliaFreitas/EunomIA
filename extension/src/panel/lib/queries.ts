@@ -118,12 +118,17 @@ export interface ConfirmOptions {
     attendees?: string[];
     calendar_account?: string;
     acknowledge_conflicts?: boolean;
+    target_account?: string;
+    confirm_other_account?: boolean;
+    remember_account?: boolean;
 }
 
 export interface StatusOutcome {
     googleSynced: boolean;
     invited: string[];
     account: string;
+    origin?: string[];
+    crossAccount?: boolean;
 }
 
 export function useSetStatus(
@@ -148,8 +153,15 @@ export function useSetStatus(
                     account: result.calendar_account ?? "",
                 };
             }
-            const result = await api.setTaskStatus(item.record.id, status);
-            return { googleSynced: Boolean(result.google_tasks_synced), invited: [], account: "" };
+            const { target_account, confirm_other_account, remember_account } = options ?? {};
+            const result = await api.setTaskStatus(item.record.id, status, { target_account, confirm_other_account, remember_account });
+            return {
+                googleSynced: Boolean(result.google_tasks_synced),
+                invited: [],
+                account: result.account ?? "",
+                origin: result.origin_accounts ?? [],
+                crossAccount: Boolean(result.cross_account),
+            };
         },
         onSuccess: (outcome, { status }) => onSuccess(outcome, status),
         onSettled: refresh,

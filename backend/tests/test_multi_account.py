@@ -137,15 +137,135 @@ class TaskAccountTests(TempDatabase):
         with connect() as db:
             self.assertEqual(db.execute("SELECT provider_account FROM tasks WHERE id=?", (task,)).fetchone()[0], "b@exemplo.test")
 
-    def test_account_without_tasks_permission_is_not_used(self):
+    def confirm(self, task, created, **body):
+        with patch("app.google_integration.google_credentials", side_effect=self.credentials), \
+                patch("app.google_integration.build", side_effect=self.fake_tasks_api(created)):
+            return self.client.patch(f"/api/tasks/{task}", json={"status": "confirmed", **body})
+
+    def state(self, task):
+        with connect() as db:
+            return dict(db.execute("SELECT status, provider_id, provider_account, inbox_email FROM tasks WHERE id=?",
+                                   (task,)).fetchone())
+
+    def add_manual_task(self):
+        task_id = str(uuid4())
+        with connect() as db:
+            db.execute("""INSERT INTO tasks(id,user_id,title,description,status,source)
+                          VALUES (?,'demo','Renovar seguro','','pending','manual')""", (task_id,))
+        return task_id
+
+    def test_origin_without_tasks_permission_is_never_replaced_silently(self):
+        """Prazo profissional (conta a) não vai para a conta pessoal (b) só porque b tem permissão."""
         connect_accounts(("a@exemplo.test", [s for s in SCOPES if s != TASKS_SCOPE]), ("b@exemplo.test", SCOPES))
         task = self.add_email_task("a@exemplo.test")
         created = []
-        with patch("app.google_integration.google_credentials", side_effect=self.credentials), \
-                patch("app.google_integration.build", side_effect=self.fake_tasks_api(created)):
-            response = self.client.patch(f"/api/tasks/{task}", json={"status": "confirmed"})
+        response = self.confirm(task, created)
+        self.assertEqual(response.status_code, 409, response.text)
+        detail = response.json()["detail"]
+        self.assertEqual(detail["code"], "tasks_account_unauthorized")
+        self.assertEqual(detail["origin_accounts"], ["a@exemplo.test"])
+        self.assertEqual(detail["origin_connected"], ["a@exemplo.test"])
+        self.assertEqual(detail["options"], ["b@exemplo.test"])
+        self.assertEqual(created, [])
+        self.assertEqual(self.state(task)["status"], "pending")
+
+    def test_disconnected_origin_is_reported_and_nothing_is_created(self):
+        connect_accounts(("b@exemplo.test", SCOPES))
+        task = self.add_email_task("trabalho@exemplo.test")
+        created = []
+        response = self.confirm(task, created)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["detail"]["origin_connected"], [])
+        self.assertIn("não está conectada", response.json()["detail"]["message"])
+        self.assertEqual(created, [])
+
+    def test_other_account_requires_explicit_confirmation(self):
+        connect_accounts(("a@exemplo.test", [s for s in SCOPES if s != TASKS_SCOPE]), ("b@exemplo.test", SCOPES))
+        task = self.add_email_task("a@exemplo.test")
+        created = []
+        response = self.confirm(task, created, target_account="b@exemplo.test")
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["detail"]["code"], "tasks_account_confirmation")
+        self.assertEqual(created, [])
+
+    def test_confirmed_choice_keeps_the_original_reference(self):
+        connect_accounts(("a@exemplo.test", [s for s in SCOPES if s != TASKS_SCOPE]), ("b@exemplo.test", SCOPES))
+        task = self.add_email_task("a@exemplo.test")
+        created = []
+        response = self.confirm(task, created, target_account="b@exemplo.test", confirm_other_account=True)
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(created[0][0], "b@exemplo.test")
+        body = response.json()
+        self.assertEqual((body["account"], body["origin_accounts"], body["cross_account"]),
+                         ("b@exemplo.test", ["a@exemplo.test"], True))
+        self.assertEqual(created, [("b@exemplo.test", "Enviar indicadores")])
+        state = self.state(task)
+        self.assertEqual((state["provider_account"], state["inbox_email"]), ("b@exemplo.test", "a@exemplo.test"))
+        with connect() as db:
+            audit = json.loads(db.execute("SELECT details_json FROM decision_history WHERE record_id=? AND action='confirmed'",
+                                          (task,)).fetchone()[0])
+        self.assertEqual(audit, {"account": "b@exemplo.test", "origin_accounts": ["a@exemplo.test"], "cross_account": True})
+
+    def test_authorized_origin_is_not_overridden_without_confirmation(self):
+        connect_accounts(("a@exemplo.test", SCOPES), ("b@exemplo.test", SCOPES))
+        task = self.add_email_task("a@exemplo.test")
+        created = []
+        self.assertEqual(self.confirm(task, created, target_account="b@exemplo.test").status_code, 409)
+        self.assertEqual(created, [])
+
+    def test_chosen_account_without_permission_is_refused(self):
+        connect_accounts(("a@exemplo.test", [s for s in SCOPES if s != TASKS_SCOPE]), ("b@exemplo.test", SCOPES))
+        task = self.add_manual_task()
+        created = []
+        response = self.confirm(task, created, target_account="a@exemplo.test", confirm_other_account=True)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["detail"]["code"], "tasks_account_unauthorized")
+        self.assertEqual(created, [])
+
+    def test_manual_task_asks_when_several_accounts_are_possible(self):
+        connect_accounts(("a@exemplo.test", SCOPES), ("b@exemplo.test", SCOPES))
+        task = self.add_manual_task()
+        created = []
+        response = self.confirm(task, created)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["detail"]["code"], "tasks_account_required")
+        self.assertEqual(response.json()["detail"]["options"], ["a@exemplo.test", "b@exemplo.test"])
+        response = self.confirm(task, created, target_account="b@exemplo.test", remember_account=True)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(created, [("b@exemplo.test", "Renovar seguro")])
+        self.assertEqual(self.client.get("/api/settings").json(), {"tasks_default_account": "b@exemplo.test"})
+
+    def test_preference_applies_only_to_tasks_without_origin(self):
+        connect_accounts(("a@exemplo.test", [s for s in SCOPES if s != TASKS_SCOPE]), ("b@exemplo.test", SCOPES),
+                         ("c@exemplo.test", SCOPES))
+        self.assertEqual(self.client.put("/api/settings", json={"tasks_default_account": "c@exemplo.test"}).status_code, 200)
+        created = []
+        manual = self.add_manual_task()
+        self.assertEqual(self.confirm(manual, created).status_code, 200)
+        self.assertEqual(created, [("c@exemplo.test", "Renovar seguro")])
+        professional = self.add_email_task("a@exemplo.test")
+        self.assertEqual(self.confirm(professional, created).status_code, 409)
+        self.assertEqual(len(created), 1)
+
+    def test_manual_task_with_a_single_authorized_account(self):
+        connect_accounts(("a@exemplo.test", [s for s in SCOPES if s != TASKS_SCOPE]), ("b@exemplo.test", SCOPES))
+        created = []
+        self.assertEqual(self.confirm(self.add_manual_task(), created).status_code, 200)
+        self.assertEqual(created, [("b@exemplo.test", "Renovar seguro")])
+
+    def test_preference_must_be_an_authorized_account(self):
+        connect_accounts(("a@exemplo.test", [s for s in SCOPES if s != TASKS_SCOPE]))
+        self.assertEqual(self.client.put("/api/settings", json={"tasks_default_account": "a@exemplo.test"}).status_code, 422)
+        self.assertEqual(self.client.put("/api/settings", json={"tasks_default_account": "x@exemplo.test"}).status_code, 422)
+
+    def test_reconnect_link_suggests_the_original_account(self):
+        flow = MagicMock()
+        flow.authorization_url.return_value = ("https://accounts.google.com/o/oauth2/auth?x=1", "state-1")
+        flow.code_verifier = "v"
+        with patch("app.google_integration.Flow.from_client_config", return_value=flow), \
+                patch("app.google_integration._client_config", return_value={}):
+            response = self.client.get("/api/integrations/google/auth?account=a@exemplo.test", follow_redirects=False)
+        self.assertEqual(response.status_code, 307)
+        self.assertEqual(flow.authorization_url.call_args.kwargs["login_hint"], "a@exemplo.test")
 
     def test_reconciliation_reads_each_task_from_its_own_account(self):
         connect_accounts(("a@exemplo.test", SCOPES), ("b@exemplo.test", SCOPES))

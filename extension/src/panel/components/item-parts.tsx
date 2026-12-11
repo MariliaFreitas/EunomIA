@@ -19,19 +19,23 @@ import { ApiError } from "../lib/api";
 import { useSetStatus, type ConfirmOptions } from "../lib/queries";
 import type { ApprovalItem, Meeting } from "../lib/types";
 import { ConfirmMeetingDialog } from "./ConfirmMeetingDialog";
+import { TaskAccountDialog } from "./TaskAccountDialog";
+import { useGoogleConnect } from "../lib/useGoogleConnect";
 import { useToast } from "./Toast";
 import { Button, IconButton, cn } from "./ui";
 
 export function useItemActions(item: ApprovalItem, onResolved?: () => void) {
     const toast = useToast();
-    const mutation = useSetStatus(({ googleSynced, invited, account }, status) => {
+    const mutation = useSetStatus(({ googleSynced, invited, account, origin, crossAccount }, status) => {
         if (status === "rejected") toast("info", "Alteração descartada; a decisão anterior foi mantida.");
         else if (status === "cancelled" && item.kind === "meeting" && item.record.status === "confirmed")
             toast("info", googleSynced ? "Reunião cancelada no Google Calendar." : "Reunião cancelada na EunomIA.");
         else if (status === "cancelled")
             toast("info", item.record.pending_action === "cancel" ? "Cancelamento confirmado." : "Item descartado.");
         else if (item.kind === "deadline" && googleSynced)
-            toast("ok", "Tarefa adicionada ao Google Tasks.");
+            toast("ok", crossAccount
+                ? `Tarefa adicionada ao Google Tasks de ${account} (origem: ${(origin ?? []).join(", ")}).`
+                : `Tarefa adicionada ao Google Tasks${account ? ` de ${account}` : ""}.`);
         else if (item.kind === "deadline")
             toast("ok", "Prazo confirmado localmente. Conecte o Google Tasks para sincronizar os próximos.");
         else if (googleSynced && invited.length)
@@ -56,10 +60,28 @@ export function useItemActions(item: ApprovalItem, onResolved?: () => void) {
         error: mutation.error?.message ?? null,
         errorCode: mutation.error instanceof ApiError ? mutation.error.code : null,
         conflicts: mutation.error instanceof ApiError ? mutation.error.conflicts : [],
+        taskAccount: mutation.error instanceof ApiError ? mutation.error.taskAccount : null,
     };
 }
 
 export type ItemActions = ReturnType<typeof useItemActions>;
+
+/** Diálogo aberto enquanto a conta da tarefa depende de decisão; após reconectar, repete a confirmação. */
+function TaskAccountGate({ item, actions }: { item: ApprovalItem; actions: ItemActions }) {
+    const google = useGoogleConnect(() => actions.confirm());
+    if (!actions.taskAccount) return null;
+    return (
+        <TaskAccountDialog
+            title={item.record.title}
+            detail={actions.taskAccount}
+            busy={actions.busy === "confirmed" || google.connecting}
+            error={null}
+            onReconnect={(account) => void google.connect(account)}
+            onBack={() => actions.resetError()}
+            onConfirm={(options) => actions.confirm(options)}
+        />
+    );
+}
 
 export function ActionBar({
     item,
@@ -149,7 +171,10 @@ export function ActionBar({
                     )}
                 </IconButton>}
             </div>
-            {actions.error && !reviewingGuests && (
+            {actions.taskAccount && item.kind === "deadline" && (
+                <TaskAccountGate item={item} actions={actions} />
+            )}
+            {actions.error && !reviewingGuests && !actions.taskAccount && (
                 <p role="alert" className="mt-2 text-[12.5px] leading-snug text-danger">
                     {actions.error}
                 </p>

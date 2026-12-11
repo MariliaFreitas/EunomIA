@@ -22,20 +22,31 @@ export const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000")
     "",
 );
 
+/** Decisão pendente sobre a conta Google de uma tarefa (409 tasks_account_*). */
+export interface TaskAccountDetail {
+    code: string;
+    message: string;
+    origin_accounts: string[];
+    options: string[];
+    origin_connected: string[];
+}
+
 export class ApiError extends Error {
     readonly status: number | null;
     readonly offline: boolean;
     readonly code: string | null;
     readonly conflicts: SlotConflict[];
+    readonly taskAccount: TaskAccountDetail | null;
 
     constructor(message: string, status: number | null = null, offline = false, code: string | null = null,
-        conflicts: SlotConflict[] = []) {
+        conflicts: SlotConflict[] = [], taskAccount: TaskAccountDetail | null = null) {
         super(message);
         this.name = "ApiError";
         this.status = status;
         this.offline = offline;
         this.code = code;
         this.conflicts = conflicts;
+        this.taskAccount = taskAccount;
     }
 }
 
@@ -53,12 +64,19 @@ function toApiError(error: unknown): ApiError {
     if (typeof detail === "string") return new ApiError(detail, error.response.status);
     if (detail && typeof detail === "object" && !Array.isArray(detail) && "message" in detail) {
         const structured = detail as { message: unknown; code?: unknown; conflicts?: unknown };
+        const code = typeof structured.code === "string" ? structured.code : null;
+        const list = (value: unknown) => (Array.isArray(value) ? value.map(String) : []);
+        const raw = detail as Record<string, unknown>;
         return new ApiError(
             String(structured.message),
             error.response.status,
             false,
-            typeof structured.code === "string" ? structured.code : null,
+            code,
             Array.isArray(structured.conflicts) ? (structured.conflicts as SlotConflict[]) : [],
+            code?.startsWith("tasks_account")
+                ? { code, message: String(structured.message), origin_accounts: list(raw.origin_accounts),
+                    options: list(raw.options), origin_connected: list(raw.origin_connected) }
+                : null,
         );
     }
     if (Array.isArray(detail)) {
@@ -135,13 +153,17 @@ export const api = {
     setTaskStatus: (
         id: string,
         status: Extract<RecordStatus, "confirmed" | "cancelled" | "rejected" | "done">,
+        options?: { target_account?: string; confirm_other_account?: boolean; remember_account?: boolean },
     ) =>
         http
             .patch<{
                 id: string;
                 status: RecordStatus;
                 google_tasks_synced?: boolean;
-            }>(path("/api/tasks", id), { status })
+                account?: string;
+                origin_accounts?: string[];
+                cross_account?: boolean;
+            }>(path("/api/tasks", id), { status, ...options })
             .then((r) => r.data),
 
     editMeeting: (id: string, patch: MeetingPatch) =>
