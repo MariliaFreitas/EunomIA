@@ -113,13 +113,14 @@ def drive_links(text):
     return list(dict.fromkeys(link.rstrip(".,;") for link in DRIVE_LINK.findall(str(text or ""))))
 
 
-def load_threads(gmail, since, until, attachment_index=None):
+def load_threads(gmail, since, until, attachment_index=None, since_at=None):
     """attachment_index, quando informado, recebe {(message_id, filename): anexo} para leitura posterior.
 
     Os IDs de anexo do Gmail mudam entre requisições; por isso ficam fora do conteúdo usado no cache.
+    since_at, quando informado, substitui o início do dia civil por um instante exato (últimas N horas).
     """
     tz = scan_timezone()
-    lower = int(datetime.combine(since, time.min, tz).timestamp())
+    lower = int(since_at.timestamp()) if since_at else int(datetime.combine(since, time.min, tz).timestamp())
     upper = int(datetime.combine(until + timedelta(days=1), time.min, tz).timestamp())
     ids = {}
     seen_messages = set()

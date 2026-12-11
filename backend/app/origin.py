@@ -88,3 +88,28 @@ def record_origin(table: str, record_id: str) -> dict | None:
         "attachments": attachments,
         "drive_links": links,
     }
+
+
+TASK_NOTES_LIMIT = 8000  # o Google Tasks aceita até 8192 caracteres em notes
+
+
+def task_notes(task_id: str, description: str) -> str:
+    """MEL-07: descrição da tarefa no Google Tasks com o contexto e as referências à origem.
+
+    O Google Tasks não aceita anexos; os arquivos são citados pelo nome e abertos pela conversa
+    original no Gmail ou pelo link do Drive, com as permissões da própria conta Google.
+    """
+    text = (description or "").strip()
+    origin = record_origin("tasks", task_id)
+    references = []
+    if origin:
+        if origin.get("gmail_url"):
+            references.append(f"Conversa original: {origin['gmail_url']}")
+        names = list(dict.fromkeys(item["filename"] for item in origin.get("attachments", []) if item.get("filename")))
+        if names:
+            references.append("Anexos na conversa: " + ", ".join(names))
+        for link in origin.get("drive_links", [])[:5]:
+            references.append(f"Documento: {link}")
+    if references:
+        text = (text + "\n\n" if text else "") + "Referências (EunomIA):\n" + "\n".join(references)
+    return text[:TASK_NOTES_LIMIT]

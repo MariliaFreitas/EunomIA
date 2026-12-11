@@ -792,13 +792,16 @@ def sync_google(
     email_since: date | None = None,
     email_until: date | None = None,
     account_email: str | None = None,
+    *,
+    since_at: datetime | None = None,
 ) -> dict:
+    window = {"since_at": since_at} if since_at else {}
     if account_email is None:
         accounts = google_account_entries()
         if accounts:
             results = []
             for account in accounts:
-                result = sync_google(email_since, email_until, account["account_email"])
+                result = sync_google(email_since, email_until, account["account_email"], **window)
                 results.append(result)
                 for name, amount in result.get("diagnostics", {}).get("counts", {}).items():
                     count(name, amount)
@@ -841,7 +844,7 @@ def sync_google(
     now = datetime.now(timezone.utc)
 
     attachment_index: dict = {}
-    threads = load_threads(gmail, email_since, email_until, attachment_index=attachment_index)
+    threads = load_threads(gmail, email_since, email_until, attachment_index=attachment_index, **window)
     account = next(
         (item for item in google_account_entries()
          if item["account_email"].casefold() == (account_email or "").casefold()),
@@ -975,6 +978,9 @@ def sync_google(
                     "com o nome do arquivo quando a data/horario/prazo vier de um anexo; nunca invente eventos a partir de "
                     "anexos ilegiveis. Em timeline, descreva para cada item quem propos, quem alterou, quem confirmou e qual "
                     "decisao prevaleceu, citando o message_id real de cada mensagem. "
+                    "Para deadline, description e uma sintese factual de ate 3 frases com motivo da tarefa, atividade "
+                    "solicitada e entrega esperada, sem copiar trechos dos e-mails; responsible so quando explicito; "
+                    "a timeline da tarefa registra apenas a solicitacao, decisoes relevantes e mudancas de prazo. "
                     + "Fuso: " + str(scan_timezone()) + "; agora: " + now.astimezone(scan_timezone()).isoformat()
                     + "; registros conhecidos: " + json.dumps(known + known_tasks, ensure_ascii=False)
                     + "; mensagens: " + json.dumps(ordered, ensure_ascii=False), THREAD_SCHEMA,

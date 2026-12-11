@@ -189,6 +189,9 @@ class ScanOriginTests(TempDatabase):
 class ConfirmWithGuestsTests(TempDatabase):
     def setUp(self):
         super().setUp()
+        busy = patch("app.main.busy_in_google", return_value=[])
+        busy.start()
+        self.addCleanup(busy.stop)
         self.connect_account("a@ex.com")
         self.connect_account("b@ex.com")
         self.client = TestClient(app)

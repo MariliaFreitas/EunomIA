@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from google.auth.exceptions import GoogleAuthError
 from googleapiclient.errors import HttpError
 from pydantic import BaseModel, Field
@@ -15,7 +15,8 @@ from pydantic import BaseModel, Field
 from .account_session import account_operation, expected_connection
 from .mail_scan import scan_timezone
 from .google_accounts import AccountChangedError, disconnect_google
-from .calendar_agenda import AgendaAuthorizationError, list_agenda
+from .availability import check_slot
+from .calendar_agenda import AgendaAuthorizationError, busy_in_google, list_agenda
 from .assistant import GeminiUnavailableError, generate_natural_response
 from .db import connect, initialize_database
 from .features.conflict_management import identify_conflicts
@@ -34,7 +35,7 @@ from .google_integration import (
 )
 from .models import MeetingRecord, TaskDeadlineRecord
 from .calendar_sync import reconcile_calendar
-from .origin import record_origin
+from .origin import record_origin, task_notes
 from .participants import valid_email
 
 app = FastAPI(
@@ -56,8 +57,10 @@ app.add_middleware(
 
 
 class GoogleSyncRequest(BaseModel):
-    email_since: date = Field(default_factory=lambda: datetime.now(scan_timezone()).date() - timedelta(days=30))
-    email_until: date = Field(default_factory=lambda: datetime.now(scan_timezone()).date())
+    email_since: date | None = None
+    email_until: date | None = None
+    # MEL-05: "1 dia" significa as últimas 24 horas, não o dia civil; sem período, este é o padrão.
+    last_hours: int | None = Field(default=None, ge=1, le=24 * 90)
 
 
 class ChatRequest(BaseModel):
@@ -81,6 +84,8 @@ class EventReviewRequest(BaseModel):
     # EV-03: convidados revisados no modal e conta onde o evento será criado.
     attendees: list[str] | None = None
     calendar_account: str | None = None
+    # Criação mantida pelo usuário depois de ver o conflito ou a falta de verificação no Google.
+    acknowledge_conflicts: bool = False
     title: str | None = None
     description: str | None = None
     starts_at: datetime | None = None
@@ -290,8 +295,8 @@ def review_event(event_id: UUID, request: EventReviewRequest):
         "ends_at",
         "location",
     }
-    supplied_fields = request.model_fields_set - {"attendees", "calendar_account"}
-    if request.model_fields_set & {"attendees", "calendar_account"} and request.status != "confirmed":
+    supplied_fields = request.model_fields_set - {"attendees", "calendar_account", "acknowledge_conflicts"}
+    if request.model_fields_set & {"attendees", "calendar_account", "acknowledge_conflicts"} and request.status != "confirmed":
         raise HTTPException(status_code=422, detail="Convidados e conta só podem ser informados ao confirmar a reunião.")
     if not supplied_fields:
         raise HTTPException(status_code=422, detail="Informe as alterações do compromisso.")
@@ -531,6 +536,28 @@ def review_event(event_id: UUID, request: EventReviewRequest):
                 )
 
             connected = [entry["account_email"] for entry in google_account_entries()]
+            if connected and not request.acknowledge_conflicts:
+                # BUG-01: a agenda pode ter mudado desde a sugestão; consulta de novo antes de criar.
+                check = check_slot(candidate_start, candidate_end, str(event_id), busy_in_google)
+                remote = [item for item in check["conflicts"] if item["origin"] == "google"]
+                if not check["verified"]:
+                    raise HTTPException(status_code=409, detail={
+                        "code": "availability_unverified",
+                        "message": "Não consegui consultar o Google Agenda para confirmar que o horário está livre. "
+                                   "Tente de novo ou confirme para criar mesmo assim.",
+                        "conflicts": [],
+                    })
+                if remote:
+                    names = ", ".join(item["title"] for item in remote[:3])
+                    certain = any(item["certainty"] == "confirmed" for item in remote)
+                    raise HTTPException(status_code=409, detail={
+                        "code": "calendar_conflict",
+                        "message": ("O Google Agenda tem compromisso nesse horário: " if certain else
+                                    "Possível conflito no Google Agenda: ") + f"{names}. Confirme para criar mesmo assim.",
+                        "conflicts": [{"title": item["title"], "starts_at": item["starts_at"], "ends_at": item["ends_at"],
+                                       "certainty": item["certainty"], "reason": item.get("reason", ""),
+                                       "account_email": item.get("account_email", "")} for item in remote[:5]],
+                    })
             target_account = _target_account(request.calendar_account, event["inbox_email"], connected)
             attendees = _clean_attendees(request.attendees or [], target_account)
             try:
@@ -783,7 +810,7 @@ def review_or_complete_task(task_id: UUID, request: TaskReviewRequest):
             try:
                 google_task_id = create_google_task(
                     title=task["title"],
-                    description=task["description"],
+                    description=task_notes(str(task_id), task["description"]),
                     due_at=(
                         datetime.fromisoformat(task["due_at"])
                         if task["due_at"]
@@ -1083,15 +1110,24 @@ def google_callback(request: Request, code: str | None = None, state: str | None
 @account_operation
 def google_sync(request: GoogleSyncRequest | None = None):
     request = request or GoogleSyncRequest()
-    if request.email_since > request.email_until:
+    now = datetime.now(scan_timezone())
+    since_at = None
+    if request.last_hours is not None or (request.email_since is None and request.email_until is None):
+        since_at = now - timedelta(hours=request.last_hours or 24)
+        email_since, email_until = since_at.date(), now.date()
+    else:
+        email_until = request.email_until or now.date()
+        email_since = request.email_since or email_until
+    if email_since > email_until:
         raise HTTPException(
             status_code=422,
             detail="A data inicial deve ser anterior ou igual à data final.",
         )
-    if request.email_until > datetime.now(scan_timezone()).date():
+    if email_until > now.date():
         raise HTTPException(status_code=422, detail="A data final não pode ser futura.")
     try:
-        result = sync_google(request.email_since, request.email_until)
+        result = (sync_google(email_since, email_until, since_at=since_at) if since_at
+                  else sync_google(email_since, email_until))
     except GeminiUnavailableError as error:
         raise HTTPException(
             status_code=503, detail=str(error), headers={"Retry-After": "30"}
@@ -1110,6 +1146,9 @@ def google_sync(request: GoogleSyncRequest | None = None):
             status_code=502,
             detail=f"Falha ao sincronizar com o Google: {error}",
         ) from error
+    result = {**result, "range": {"since": since_at.isoformat() if since_at else email_since.isoformat(),
+                                  "until": now.isoformat() if since_at else email_until.isoformat(),
+                                  "last_hours": request.last_hours or (24 if since_at else None)}}
     return {"result": result}
 
 
@@ -1141,6 +1180,16 @@ def google_disconnect(request: GoogleDisconnectRequest):
         raise HTTPException(status_code=409, detail=str(error)) from error
     except (RuntimeError, OSError, ValueError) as error:
         raise HTTPException(status_code=502, detail="A desconexão não foi concluída. Tente novamente em instantes.") from error
+
+
+@app.middleware("http")
+async def reject_cross_site_writes(request: Request, call_next):
+    """Uma página qualquer pode enviar POST "simples" sem passar pelo CORS; só o painel e a extensão gravam."""
+    origin = (request.headers.get("origin") or "").rstrip("/")
+    if (request.method in {"POST", "PUT", "PATCH", "DELETE"} and origin
+            and origin not in allowed_origins and not origin.startswith("chrome-extension://")):
+        return JSONResponse({"detail": "Origem não autorizada."}, status_code=403)
+    return await call_next(request)
 
 
 @app.middleware("http")

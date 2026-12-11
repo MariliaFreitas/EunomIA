@@ -62,7 +62,7 @@ class ChatEngineTests(unittest.TestCase):
     def test_guided_creation_asks_one_thing_at_a_time_and_never_duplicates(self):
         mariana = [{"name": "Mariana", "email": ""}]
         first = self.say("Quero marcar uma reunião com a Mariana", parsed("create_meeting", participants=mariana))
-        self.assertEqual(first["reply"], "Claro! Para qual dia?")
+        self.assertEqual(first["reply"], "Para qual dia e horário? Se já souber, diga também a duração.")
         self.assertIsNone(first["action"])
 
         second = self.say("Quarta-feira", parsed("provide_details", date="2031-05-14", participants=mariana))

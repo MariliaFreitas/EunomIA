@@ -1,16 +1,17 @@
 """Read-only Calendar projection. Never imports remote events into local approvals."""
 
 from datetime import date, datetime, time, timedelta
-from zoneinfo import ZoneInfo
 
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 from .db import connect
 from .google_integration import google_account_entries, google_credentials
+from .mail_scan import scan_timezone
 
 CALENDAR_LIST_SCOPE = "https://www.googleapis.com/auth/calendar.calendarlist.readonly"
-TZ = ZoneInfo("America/Sao_Paulo")
+# Mesmo fuso do restante do backend (USER_TIMEZONE); antes era fixo e podia divergir do chat.
+TZ = scan_timezone()
 
 
 class AgendaAuthorizationError(ValueError):
@@ -170,9 +171,54 @@ def list_agenda(start_day: date | None = None) -> dict:
             "next_from": end_day.isoformat(), "warnings": warnings}
 
 
+BLOCKING_EVENT_TYPES = {"outOfOffice", "focusTime"}
+
+
+def classify_busy_event(event: dict, calendar: dict) -> tuple[str, str] | None:
+    """Return (certainty, reason) when the event occupies the slot, or None when it does not.
+
+    certainty is "confirmed" for the user's own busy time and "possible" when the event may
+    not block the user (shared calendar, unanswered invite, all-day marked busy).
+    """
+    if event.get("status", "confirmed") != "confirmed":
+        return None
+    kind = event.get("eventType", "default")
+    if kind in {"birthday", "workingLocation"}:
+        return None
+    me = next((person for person in event.get("attendees", []) if person.get("self")), None)
+    if me and me.get("responseStatus") == "declined":
+        return None
+    if kind in BLOCKING_EVENT_TYPES:
+        return "confirmed", "ausência" if kind == "outOfOffice" else "tempo de foco"
+    if event.get("transparency") == "transparent":
+        return None
+    own = bool(calendar.get("primary")) or calendar.get("accessRole") == "owner"
+    if "date" in event.get("start", {}):
+        return "possible", "dia inteiro marcado como ocupado"
+    if not own:
+        return "possible", "calendário compartilhado"
+    if me and me.get("responseStatus") in {"needsAction", "tentative"}:
+        return "possible", "convite sem confirmação"
+    return "confirmed", ""
+
+
+def _event_bounds(event: dict) -> tuple[str, str]:
+    start, end = event.get("start", {}), event.get("end", {})
+    if "date" in start:
+        return (datetime.combine(date.fromisoformat(start["date"]), time.min, TZ).isoformat(),
+                datetime.combine(date.fromisoformat(end["date"]), time.min, TZ).isoformat())
+    return start.get("dateTime"), end.get("dateTime")
+
+
 def busy_in_google(start: datetime, end: datetime) -> list[dict]:
-    """EV-09: eventos do Google que se sobrepõem ao intervalo, em todas as contas conectadas."""
+    """Eventos do Google que ocupam o intervalo, em todas as contas conectadas.
+
+    Sem conta conectada, ou com qualquer calendário inacessível, a consulta falha: quem chama
+    deve tratar isso como disponibilidade não verificada, nunca como horário livre.
+    """
     accounts = google_account_entries()
+    if not accounts:
+        raise AgendaAuthorizationError("Nenhuma conta Google conectada para verificar a agenda.")
     found = []
     for account in accounts:
         credentials = google_credentials(account["account_email"])
@@ -184,13 +230,16 @@ def busy_in_google(start: datetime, end: datetime) -> list[dict]:
                 continue
             for event in _pages(service.events(), calendarId=calendar["id"], timeMin=start.isoformat(),
                                 timeMax=end.isoformat(), singleEvents=True, showDeleted=False, maxResults=250):
-                if event.get("status", "confirmed") != "confirmed" or event.get("eventType") == "birthday":
+                verdict = classify_busy_event(event, calendar)
+                if verdict is None:
                     continue
-                if "date" in event.get("start", {}):
-                    continue  # dia inteiro não bloqueia horário
-                if any(p.get("self") and p.get("responseStatus") == "declined" for p in event.get("attendees", [])):
+                starts_at, ends_at = _event_bounds(event)
+                if not starts_at or not ends_at:
                     continue
                 found.append({"title": event.get("summary") or "Sem título",
-                              "starts_at": event["start"].get("dateTime"), "ends_at": event["end"].get("dateTime"),
-                              "account_email": account["account_email"], "provider_id": event.get("id")})
+                              "starts_at": starts_at, "ends_at": ends_at,
+                              "all_day": "date" in event.get("start", {}),
+                              "certainty": verdict[0], "reason": verdict[1],
+                              "account_email": account["account_email"], "provider_id": event.get("id"),
+                              "recurring_id": event.get("recurringEventId") or ""})
     return found

@@ -160,7 +160,7 @@ class GoogleAccountsTests(unittest.TestCase):
                     '2031-05-14T11:00:00-03:00','pending','manual','2031-05-01')""",
                 (event_id,),
             )
-        with patch("app.main.create_calendar_event", return_value={
+        with patch("app.main.busy_in_google", return_value=[]), patch("app.main.create_calendar_event", return_value={
             "a@example.test": "calendar-a", "b@example.test": "calendar-b",
         }):
             response = self.client.patch(f"/api/events/{event_id}", json={"status": "confirmed"})
@@ -211,7 +211,7 @@ class GoogleAccountsTests(unittest.TestCase):
         running, release, finished = threading.Event(), threading.Event(), threading.Event()
         errors = []
 
-        def scan(*args):
+        def scan(*args, **kwargs):
             running.set()
             if not release.wait(3):
                 raise RuntimeError("test scan timeout")

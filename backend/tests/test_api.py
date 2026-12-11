@@ -2,7 +2,7 @@ import json
 import os
 import tempfile
 import unittest
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 from unittest.mock import patch
@@ -56,10 +56,23 @@ class GoogleIntegrationApiTests(unittest.TestCase):
         self.show_exchange("POST", path, request_body, response)
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["result"], result)
+        body = response.json()["result"]
+        self.assertEqual({key: body[key] for key in result}, result)
+        self.assertEqual(body["range"], {"since": "2026-09-01", "until": "2026-09-29", "last_hours": None})
         sync.assert_called_once()
+        self.assertNotIn("since_at", sync.call_args.kwargs)
         self.assertEqual(sync.call_args.args[0].isoformat(), "2026-09-01")
         self.assertEqual(sync.call_args.args[1].isoformat(), "2026-09-29")
+
+    def test_google_sync_defaults_to_the_last_24_hours(self):
+        path = "/api/integrations/google/sync"
+        for body in (None, {"last_hours": 24}):
+            with patch("app.main.sync_google", return_value={"emails": 0}) as sync:
+                response = self.client.post(path, json=body) if body else self.client.post(path)
+            self.assertEqual(response.status_code, 200, response.text)
+            since_at = sync.call_args.kwargs["since_at"]
+            self.assertAlmostEqual((datetime.now(timezone.utc) - since_at).total_seconds(), 24 * 3600, delta=60)
+            self.assertEqual(response.json()["result"]["range"]["last_hours"], 24)
 
     def test_google_sync_rejects_an_invalid_email_date_range(self):
         request_body = {"email_since": "2026-09-29", "email_until": "2026-09-01"}
