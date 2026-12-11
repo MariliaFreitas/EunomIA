@@ -22,6 +22,7 @@ from ..mail_scan import parse_clock, scan_timezone
 from ..participants import valid_email
 
 RECENT_MESSAGES = 10
+LIST_LIMIT = 20  # itens exibidos por consulta; o restante é informado pela contagem
 SUMMARIZE_AFTER = 20
 WEEKDAYS = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"]
 
@@ -967,14 +968,17 @@ def _agenda(parsed: dict) -> tuple[list[dict], str]:
         return items, f"Não encontrei {noun[1]}{situation_for(2)}{scope}.{warning}"
     count = f"{len(items)} {noun[0] if len(items) == 1 else noun[1]}"
     lines = [f"Encontrei {count}{situation}{scope}:"]
-    for index, item in enumerate(items, 1):
+    shown, hidden = items[:LIST_LIMIT], len(items) - LIST_LIMIT
+    for index, item in enumerate(shown, 1):
         if item.get("no_date"):
             when = "sem prazo"
         else:
             start = datetime.fromisoformat(item["starts_at"]).astimezone(tz)
             when = f"{WEEKDAYS[start.weekday()]} {start.strftime('%d/%m')}" + ("" if item.get("all_day") else f" {start.strftime('%H:%M')}")
         lines.append(f"{index}. {when} — {item['title']} ({STATUS_LABELS.get(item['status'], item['status'])})")
-    return items, "\n".join(lines) + warning
+    if hidden > 0:
+        lines.append(f"…e mais {hidden}. Para ver outros, peça um período menor ou um tipo (reuniões ou tarefas).")
+    return shown, "\n".join(lines) + warning
 
 
 def _describe(item: dict) -> str:

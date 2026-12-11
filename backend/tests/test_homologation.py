@@ -160,6 +160,18 @@ class ChatScenarios(ChatScenarioBase):
             self.assertEqual(winter["record"]["starts_at"], "2032-03-08T10:00:00-05:00")
 
 
+class LargeListTests(ChatScenarioBase):
+    def test_hom_ch_large_result_is_capped_with_a_count(self):
+        for index in range(45):
+            self.add_task(f"Tarefa {index:02d}", at(9, day=DAY + timedelta(days=index % 5)))
+        body = self.say("o que está aguardando aprovação?", parsed("query_agenda", status_filter="pending"))
+        self.assertEqual(len(body["events"]), 20)
+        self.assertTrue(body["reply"].startswith("Encontrei 45 compromissos aguardando aprovação"))
+        self.assertIn("…e mais 25.", body["reply"])
+        last = self.say("e a última?", parsed("inspect_events", selector="last"))
+        self.assertEqual(last["events"][0]["ref"], body["events"][-1]["ref"])
+
+
 class GoogleTasksSyncTests(ChatScenarioBase):
     """HOM-TA: conclusão, reabertura, edição e exclusão feitas direto no Google Tasks."""
 
@@ -332,3 +344,81 @@ class SecurityScenarios(TempDatabase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RescanStabilityTests(TempDatabase):
+    """Uma nova varredura sem conteúdo novo não pode anunciar pendências nem reabrir decisões."""
+
+    def scan(self, threads, records_by_thread):
+        from datetime import date as day_type
+        from app.google_integration import sync_google
+        lookup = MagicMock()
+        lookup.return_value.matching.return_value = False
+
+        def extraction(prompt, schema, **kwargs):
+            key = next(name for name in records_by_thread if f'"thread_id": "{name}"' in prompt)
+            return {"records": records_by_thread[key]}
+
+        with patch("app.google_integration.google_credentials", return_value=MagicMock()), \
+                patch("app.google_integration.build"), \
+                patch("app.google_integration.load_threads", return_value=threads), \
+                patch("app.google_integration.generate_structured_response", side_effect=extraction), \
+                patch("app.google_integration.CalendarLookup", lookup):
+            return sync_google(day_type(2031, 5, 10), day_type(2031, 5, 12))
+
+    def fixtures(self):
+        threads, records = {}, {}
+        for name, title in (("t-a", "Reunião projeto A"), ("t-b", "Reunião projeto B")):
+            threads[name] = [{"id": name + "-1", "thread_id": name, "subject": title, "sender": "x@exemplo.test",
+                              "received_at": "2031-05-10T10:00:00-03:00", "snippet": "", "body": title}]
+            records[name] = [{"is_event": True, "record_type": "meeting", "title": title, "date": "2031-05-14",
+                              "time": "08:00", "duration_minutes": 30, "description": "", "location": "",
+                              "preparation": "", "cancelled": False, "origin_message_id": name + "-1"}]
+        return threads, records
+
+    def test_hom_em_rescan_of_unchanged_threads_reports_nothing_new(self):
+        threads, records = self.fixtures()
+        self.assertEqual(self.scan(threads, records)["pending_items"], 2)
+        self.assertEqual(self.scan(threads, records)["pending_items"], 0)
+        with connect() as connection:
+            changes = connection.execute("SELECT COUNT(*) FROM decision_history WHERE action='change_detected'").fetchone()[0]
+            self.assertEqual(changes, 0)
+
+    def test_hom_em_duplicate_warnings_never_reopen_a_confirmed_meeting(self):
+        threads, records = self.fixtures()
+        self.scan(threads, records)
+        with connect() as connection:
+            connection.execute("UPDATE events SET status='confirmed', provider_id='g1' WHERE title='Reunião projeto B'")
+        self.scan(threads, records)
+        with connect() as connection:
+            row = connection.execute("SELECT status, pending_action FROM events WHERE title='Reunião projeto B'").fetchone()
+        self.assertEqual((row["status"], row["pending_action"]), ("confirmed", None))
+
+
+class ConflictListTests(unittest.TestCase):
+    def test_hom_ag_malformed_record_does_not_break_the_agenda(self):
+        from datetime import datetime, timezone
+        from app.features.conflict_management import identify_conflicts
+        from app.models import MeetingRecord
+        start = datetime(2031, 5, 14, 10, tzinfo=timezone.utc)
+        base = {"status": "pending", "source": "manual"}
+        items = [MeetingRecord(id="zero", title="Sem duração", starts_at=start, ends_at=start, **base),
+                 MeetingRecord(id="a", title="A", starts_at=start, ends_at=start + timedelta(hours=1), **base),
+                 MeetingRecord(id="b", title="B", starts_at=start + timedelta(minutes=30), ends_at=start + timedelta(hours=2), **base),
+                 MeetingRecord(id="c", title="C", starts_at=start + timedelta(hours=2), ends_at=start + timedelta(hours=3), **base)]
+        result = {item.id: [other.id for other in item.conflicts_with] for item in identify_conflicts(items)}
+        self.assertEqual(result, {"zero": [], "a": ["b"], "b": ["a"], "c": []})
+
+    def test_hom_pe_conflicts_for_thousands_of_meetings_are_fast(self):
+        from datetime import datetime, timezone
+        from app.features.conflict_management import identify_conflicts
+        from app.models import MeetingRecord
+        start = datetime(2031, 5, 14, 8, tzinfo=timezone.utc)
+        items = [MeetingRecord(id=str(index), title=str(index), status="pending", source="manual",
+                               starts_at=start + timedelta(minutes=30 * index),
+                               ends_at=start + timedelta(minutes=30 * index + (45 if index % 10 == 0 else 30)))
+                 for index in range(4000)]
+        began = clock.perf_counter()
+        result = identify_conflicts(items)
+        self.assertLess(clock.perf_counter() - began, 0.5)
+        self.assertEqual(sum(item.conflict for item in result), 800)

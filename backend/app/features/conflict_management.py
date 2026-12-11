@@ -43,10 +43,15 @@ def identify_conflicts(meetings: list[MeetingRecord]) -> list[MeetingRecord]:
 
         intervals[meeting.id] = (start, end, duration_known)
 
-    for index, first in enumerate(active):
+    # Varredura ordenada por início: cada reunião só é comparada com as que começam antes do seu fim.
+    # Registros sem intervalo válido ficaram fora de `intervals` e seguem visíveis, sem conflitos.
+    ordered = sorted((meeting for meeting in active if meeting.id in intervals), key=lambda item: intervals[item.id][0])
+    for index, first in enumerate(ordered):
         first_start, first_end, first_duration_known = intervals[first.id]
-        for second in active[index + 1 :]:
+        for second in ordered[index + 1 :]:
             second_start, second_end, second_duration_known = intervals[second.id]
+            if second_start >= first_end:
+                break
             if first_start < second_end and second_start < first_end:
                 certainty = (
                     "confirmed"

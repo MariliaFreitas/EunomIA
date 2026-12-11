@@ -1277,7 +1277,13 @@ def sync_google(
                 _audit(connection, "meeting", event_id, "detected", None, "pending")
                 is_new_or_changed = True
             else:
-                changed = (fingerprint("meeting", event["title"], event["starts_at"], event["ends_at"]) != signature or bool(event["all_day"]) != payload["all_day"] or any(normalized(event[key]) != normalized(payload[key]) for key in ("location", "preparation")) or event["duplicate_candidates_json"] != payload["duplicate_candidates_json"])
+                changed = (fingerprint("meeting", event["title"], event["starts_at"], event["ends_at"]) != signature or bool(event["all_day"]) != payload["all_day"] or any(normalized(event[key]) != normalized(payload[key]) for key in ("location", "preparation")))
+                # Avisos de possível duplicidade dependem da ordem das conversas e do estado do banco;
+                # atualizá-los não é mudança do compromisso, não gera pendência nem reabre decisão.
+                if not changed and event["duplicate_candidates_json"] != payload["duplicate_candidates_json"] \
+                        and event["status"] in {"pending", "detected"} and not event["pending_action"]:
+                    connection.execute("UPDATE events SET duplicate_candidates_json=? WHERE id=?",
+                                       (payload["duplicate_candidates_json"], event["id"]))
                 staged = json.dumps(payload, ensure_ascii=False, sort_keys=True)
                 if event["status"] in {"rejected", "cancelled", "dismissed"}:
                     changed = False
