@@ -84,6 +84,21 @@ def message_body(payload, gmail=None, message_id=None):
     return "\n".join(bodies + calendar).strip()
 
 
+def unique_names(attachments: list[dict]) -> list[dict]:
+    """Anexos com o mesmo nome na mesma mensagem recebem sufixo, para que cada um seja lido pelo próprio conteúdo."""
+    seen: dict[str, int] = {}
+    result = []
+    for attachment in attachments:
+        name = attachment["filename"]
+        key = name.casefold()
+        seen[key] = seen.get(key, 0) + 1
+        if seen[key] > 1:
+            stem, dot, extension = name.rpartition(".")
+            name = f"{stem} ({seen[key]}).{extension}" if dot and stem else f"{name} ({seen[key]})"
+        result.append({**attachment, "filename": name})
+    return result
+
+
 def message_attachments(payload):
     """Arquivos anexados (com nome) de uma mensagem do Gmail, sem baixar o conteúdo."""
     found = []
@@ -92,13 +107,19 @@ def message_attachments(payload):
         filename = str(part.get("filename") or "").strip()
         body = part.get("body", {})
         if filename and (body.get("attachmentId") or body.get("data")):
-            found.append({
+            headers = {h.get("name", "").casefold(): h.get("value", "") for h in part.get("headers", [])}
+            disposition = headers.get("content-disposition", "").casefold()
+            item = {
                 "filename": filename,
                 "mime_type": part.get("mimeType", "application/octet-stream"),
                 "size": int(body.get("size") or 0),
                 "attachment_id": body.get("attachmentId"),
                 "data": body.get("data"),
-            })
+            }
+            # Imagem referenciada no corpo (Content-ID) ou marcada como inline: logo, assinatura, ícone.
+            if not disposition.startswith("attachment") and (headers.get("content-id") or disposition.startswith("inline")):
+                item["inline"] = True
+            found.append(item)
         for child in part.get("parts", []):
             visit(child)
 
@@ -167,11 +188,12 @@ def load_threads(gmail, since, until, attachment_index=None, since_at=None):
                 "snippet": item.get("snippet", ""),
                 "body": message_body(payload, gmail, item["id"]),
             }
-            attachments = message_attachments(payload)
+            attachments = unique_names(message_attachments(payload))
             if attachments:
                 # Só metadados estáveis entram na mensagem (e no hash do cache).
                 message["attachments"] = [
-                    {"filename": a["filename"], "mime_type": a["mime_type"], "size": a["size"]}
+                    {"filename": a["filename"], "mime_type": a["mime_type"], "size": a["size"],
+                     **({"inline": True} if a.get("inline") else {})}
                     for a in attachments
                 ]
                 if attachment_index is not None:
