@@ -1,4 +1,6 @@
 import json
+import os
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -102,16 +104,30 @@ class Handler(SimpleHTTPRequestHandler):
         return self.send_json({"connected": False, "revoked": True})
 
 
+def chrome_executable():
+    configured = os.environ.get("CHROME_PATH")
+    if configured:
+        return configured
+    windows = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+    if windows.exists():
+        return str(windows)
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+        found = shutil.which(name)
+        if found:
+            return found
+    raise SystemExit("Chrome não encontrado; defina CHROME_PATH.")
+
+
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 try:
     with tempfile.TemporaryDirectory(prefix="eunomia-ui-") as profile:
         browser = subprocess.Popen([
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            chrome_executable(),
             "--headless=new", "--no-first-run", "--disable-extensions", "--disable-background-networking",
             "--window-size=420,850", "--remote-debugging-port=0",
             "--user-data-dir=" + profile, f"http://127.0.0.1:{server.server_port}/",
-        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         try:
             port_file = Path(profile) / "DevToolsActivePort"
             for _ in range(100):

@@ -36,9 +36,9 @@ npm run dev
 
 Abra <http://localhost:5173>.
 
-### Extensão do Google Calendar
+### Extensão para o navegador
 
-A extensão coloca o botão da EunomIA na lateral direita do Google Calendar. O painel reúne o que aguarda aprovação, a agenda gerenciada pela EunomIA (com conflitos e histórico), a varredura de e-mails e o chat. Ela não funciona sozinha: todos os dados vêm da API, que precisa estar em execução (veja [API](#api)).
+A extensão abre a EunomIA no painel lateral do Chrome, em qualquer site. O painel reúne o que aguarda aprovação, a agenda (com conflitos e histórico), a varredura de e-mails e o chat. Ela não funciona sozinha: todos os dados vêm da API, que precisa estar em execução (veja [API](#api)).
 
 #### 1. Configurar a URL da API (opcional)
 
@@ -66,12 +66,13 @@ O build verifica os tipos (`tsc`) e grava a extensão pronta em `extension/dist`
 1. Abra `chrome://extensions` (no Edge, `edge://extensions`).
 2. Ative o **Modo do desenvolvedor**.
 3. Clique em **Carregar sem compactação** e selecione a pasta `extension/dist`.
-4. A extensão **EunomIA** aparece na lista. Fixe-a na barra para abrir o painel lateral do Chrome em qualquer site (atalho **Alt+Shift+E**); no Google Calendar continua disponível também o botão flutuante.
+4. A extensão **EunomIA** aparece na lista. Fixe-a na barra para abrir o painel lateral do Chrome em qualquer site (atalho **Alt+Shift+E**).
 
 #### 4. Usar
 
 1. Inicie a API (`uvicorn app.main:app --reload --port 8000` em `backend`).
-2. Clique no ícone da EunomIA (ou **Alt+Shift+E**) para abrir o painel lateral do Chrome em qualquer aba. No <https://calendar.google.com> também há o botão azul na lateral direita. No painel lateral, o número de pendências aparece no ícone da extensão.
+2. Clique no ícone da EunomIA (ou **Alt+Shift+E**) para abrir o painel lateral do Chrome em qualquer aba. O número de pendências aparece no ícone da extensão.
+   Para enviar um trecho de qualquer página (e-mail, documento, WhatsApp Web), selecione o texto, clique com o botão direito e escolha **Enviar para EunomIA**: o trecho aparece no campo da conversa para revisão e só é enviado quando você confirmar. A extensão lê apenas o texto selecionado.
 3. Para importar e-mails e criar reuniões e tarefas no Google, clique em **Conectar Google**. O consentimento OAuth abre em uma janela própria, que fecha sozinha quando a API confirma as permissões do Calendar e do Tasks. Esse passo exige as credenciais descritas em [Google OAuth](#google-oauth).
 
 #### Desenvolvimento com recarga automática
@@ -85,12 +86,12 @@ O servidor de desenvolvimento usa a porta 5174 e também grava em `extension/dis
 
 #### Atualizar após mudanças
 
-Depois de um novo `npm run build`, clique em **Recarregar** (↻) no cartão da extensão em `chrome://extensions` e recarregue a aba do Google Calendar.
+Depois de um novo `npm run build`, clique em **Recarregar** (↻) no cartão da extensão em `chrome://extensions`. Versões anteriores injetavam um botão flutuante no Google Calendar; depois de atualizar, recarregue as abas do Calendar que estavam abertas para que ele desapareça.
 
 #### Problemas comuns
 
 - **"Não foi possível acessar a API em …"**: a API não está em execução ou `VITE_API_URL` aponta para outro endereço.
-- **O botão não aparece**: recarregue a aba do Calendar depois de instalar ou recarregar a extensão e confira se ela está ativada em `chrome://extensions`.
+- **Aparecem duas interfaces no Google Calendar**: há uma instalação antiga ativa ou a aba não foi recarregada depois da atualização. Remova instalações duplicadas em `chrome://extensions` e recarregue a aba.
 - **`npm run dev` falha com porta em uso**: libere a porta 5174, que é fixa na configuração.
 - **Conectar Google não conclui**: confira `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` e o URI de redirecionamento no Google Cloud Console.
 
@@ -118,6 +119,14 @@ backend\.venv\Scripts\python.exe extension\tests\backlog_e2e.py
 ```
 
 Cobre convidados e escolha de conta antes de criar o evento, falha sem falso sucesso, origem da sugestão (linha do tempo, anexos, Drive e link do Gmail), filtro de contas na agenda, sincronização vinda do Google, diálogo guiado do chat com correção, consulta e cancelamento com confirmação, e restauração da conversa após recarregar.
+
+O teste das correções de confiabilidade e usabilidade segue o mesmo modelo (API real, Gemini e Google simulados) e grava capturas de tela da interface em `EUNOMIA_SHOTS`:
+
+```powershell
+backend\.venv\Scripts\python.exe extension\tests\quality_e2e.py
+```
+
+Cobre varredura com 24 horas por padrão, revalidação de conflitos na confirmação, cancelamento pelos detalhes, cards do chat que abrem o registro, card atualizado após remarcação, filtro de situação, botão Nova conversa fixo e captura pelo menu de contexto. Em Linux e macOS, use `backend/.venv/bin/python`; o caminho do Chrome pode ser informado em `CHROME_PATH`. `EUNOMIA_WINDOW` (padrão `420,900`) define o tamanho do painel.
 
 ## Contas Google
 

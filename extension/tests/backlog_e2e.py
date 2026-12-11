@@ -10,6 +10,7 @@ Uso (na raiz, depois de `npm run build` em extension):
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -262,7 +263,7 @@ window.addEventListener('load',async()=>{
   steps.push('EV-01 agenda consolidada + filtro por conta');
 
   tab('Conversa').click();
-  await say('Quero marcar uma reunião com a Mariana','Para qual dia?');
+  await say('Quero marcar uma reunião com a Mariana','Para qual dia e horário?');
   await say('Quarta-feira','Qual horário e duração');
   await say('Às 15h, por uma hora','e-mail de Mariana');
   await say('mariana@exemplo.com','Posso enviar para aprovações?');
@@ -349,10 +350,24 @@ class Handler(SimpleHTTPRequestHandler):
     do_POST = do_PATCH = do_DELETE = proxy
 
 
+def chrome_executable():
+    configured = os.environ.get("CHROME_PATH")
+    if configured:
+        return configured
+    windows = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+    if windows.exists():
+        return str(windows)
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+        found = shutil.which(name)
+        if found:
+            return found
+    raise SystemExit("Chrome não encontrado; defina CHROME_PATH.")
+
+
 def run_browser(port):
     with tempfile.TemporaryDirectory(prefix="eunomia-ui-") as profile:
         browser = subprocess.Popen([
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            chrome_executable(),
             "--headless=new", "--no-first-run", "--disable-extensions", "--disable-background-networking",
             "--window-size=420,900", "--remote-debugging-port=0", "--user-data-dir=" + profile,
             f"http://127.0.0.1:{port}/",
@@ -404,6 +419,7 @@ def main():
         patch("app.calendar_sync.build", return_value=calendar_service),
         patch("app.features.chat_engine.interpret", side_effect=fake_interpret),
         patch("app.features.chat_engine.busy_in_google", return_value=[]),
+        patch("app.main.busy_in_google", return_value=[]),
     ]
     for item in patches:
         item.start()
