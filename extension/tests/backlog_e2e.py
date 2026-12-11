@@ -43,7 +43,7 @@ TZ = ZoneInfo("America/Sao_Paulo")
 today = datetime.now(TZ).date()
 DAY = today + timedelta(days=7)
 DAY_A = today + timedelta(days=3)
-log = {"created": [], "deleted": [], "fail_next_create": True}
+log = {"created": [], "deleted": [], "fail_next_create": True, "analyzed": []}
 
 
 def at(day, hour, minute=0):
@@ -85,7 +85,9 @@ def seed():
                    gmail_message_id,gmail_thread_id,mailbox,attachments_json,links_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (f"mail-{index}", "demo", entry["message_id"], conversation, "Revisão de requisitos", entry["author"],
                  entry["received_at"], entry["summary"], f"m{index + 1}", "thr1", "b@ex.com",
-                 json.dumps([{"filename": "pauta.pdf", "mime_type": "application/pdf", "size": 2048, "analysis": "analyzed"}] if index == 0 else []),
+                 json.dumps([{"filename": "pauta.pdf", "mime_type": "application/pdf", "size": 2048, "analysis": "analyzed"},
+                             {"filename": "image001.png", "mime_type": "image/png", "size": 3100, "inline": True,
+                              "analysis": "embedded_image"}] if index == 0 else []),
                  json.dumps(["https://drive.google.com/file/d/pauta/view"] if index == 0 else [])),
             )
         db.execute(
@@ -97,6 +99,21 @@ def seed():
 
 
 # ------------------------------------------------------------------ fronteiras simuladas
+
+def fake_rescan(since, until, account_email=None, **kwargs):
+    """Varredura do dia da mensagem após o pedido: a imagem pedida passa a ser enviada para análise."""
+    with connect() as db:
+        for request in db.execute("SELECT message_id, filename FROM attachment_requests").fetchall():
+            log["analyzed"].append({"message_id": request["message_id"], "filename": request["filename"],
+                                    "since": since.isoformat(), "account": account_email})
+            row = db.execute("SELECT attachments_json FROM emails WHERE provider_id=?", (request["message_id"],)).fetchone()
+            items = json.loads(row["attachments_json"])
+            for item in items:
+                if item["filename"] == request["filename"]:
+                    item["analysis"] = "analyzed"
+            db.execute("UPDATE emails SET attachments_json=? WHERE provider_id=?", (json.dumps(items), request["message_id"]))
+    return {"emails": 1, "threads": 1, "email_threads_with_events": 0, "pending_items": 0, "skipped": {}}
+
 
 def fake_create(**kwargs):
     if log["fail_next_create"]:
@@ -218,10 +235,17 @@ window.addEventListener('load',async()=>{
   await wait(()=>has('Mariana propôs')&&has('Carolina sugeriu outra opção')&&has('Mariana confirmou'),'EV-05 linha do tempo ausente');
   const gmail=[...document.querySelectorAll('a')].find(a=>a.textContent.includes('Abrir conversa original no Gmail'));
   check(gmail&&gmail.href.includes('#all/thr1')&&gmail.href.includes('authuser=b%40ex.com'),'EV-05 link do Gmail incorreto: '+gmail?.href);
-  check(has('pauta.pdf')&&has('Lido pela EunomIA'),'EV-07 anexo ausente');
+  check(has('pauta.pdf')&&has('Conteúdo enviado para análise'),'EV-07 anexo ausente');
+  check(has('image001.png')&&has('Imagem decorativa do corpo'),'Imagem decorativa sem status próprio');
+  const analyzeButton=button('Analisar este anexo');
+  check(analyzeButton,'Imagem não analisada sem opção de análise');
+  analyzeButton.click();
+  await wait(()=>has('“image001.png” enviado para análise'),'Análise a pedido não informada');
+  await wait(()=>!has('Imagem decorativa do corpo')&&has('image001.png'),'Status da imagem não atualizado');
+  check((await stats()).analyzed?.[0]?.filename==='image001.png','Pedido de análise não chegou à API');
   check([...document.querySelectorAll('a')].some(a=>a.href==='https://drive.google.com/file/d/pauta/view'),'EV-07 link do Drive ausente');
   check(has('anexo “pauta.pdf”'),'EV-06 origem do dado em anexo ausente');
-  steps.push('EV-05 histórico + link Gmail','EV-06/07 anexo e Drive no detalhe');
+  steps.push('EV-05 histórico + link Gmail','EV-06/07 anexo e Drive no detalhe','Imagem do corpo analisada a pedido');
 
   const sheet=document.querySelector('#detail-title').closest('section');
   button('Adicionar ao Calendar',sheet).click();
@@ -412,6 +436,7 @@ def main():
     seed()
     patches = [
         patch("app.main.create_calendar_event", side_effect=fake_create),
+        patch("app.main.sync_google", side_effect=fake_rescan),
         patch("app.main.delete_calendar_event", side_effect=fake_delete),
         patch("app.main.list_agenda", side_effect=fake_agenda),
         patch("app.calendar_agenda.list_agenda", side_effect=fake_agenda),

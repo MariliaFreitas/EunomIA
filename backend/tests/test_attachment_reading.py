@@ -75,7 +75,7 @@ class AttachmentReadingTests(TempDatabase):
         docx = io.BytesIO()
         with zipfile.ZipFile(docx, "w") as archive:
             archive.writestr("word/document.xml", "<w:document><w:p><w:t>Assinatura até 20/05</w:t></w:p></w:document>")
-        index = {("m1", f"foto{i}.jpg"): {"data": b64(b"jpg")} for i in range(3)}
+        index = {("m1", f"foto{i}.jpg"): {"data": b64(b"\xff\xd8\xff\xe0 foto")} for i in range(3)}
         index[("m1", "contrato.docx")] = {"data": b64(docx.getvalue())}
         _, report = attachments.prepare_parts(MagicMock(), [message], index)
         statuses = {entry["filename"]: entry["status"] for entry in report}

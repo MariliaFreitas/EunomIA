@@ -10,6 +10,7 @@ o executor informa que não rodou. Não grava nada fora de uma base temporária.
 Uso (em backend): python -m evals.run_chat_eval [--json saida.json]
 """
 
+import base64
 import json
 import os
 import sys
@@ -92,18 +93,31 @@ def run_email(case: dict) -> list[str]:
     thread = [{"id": f"{case['id']}-{index}", "thread_id": case["id"], "subject": case["subject"], "sender": sender,
                "received_at": received, "snippet": "", "body": body}
               for index, (sender, received, body) in enumerate(case["messages"])]
+    index = {}
+    for attachment in case.get("attachments", []):
+        message = thread[attachment["message"]]
+        data = attachment["text"].encode()
+        message.setdefault("attachments", []).append(
+            {"filename": attachment["filename"], "mime_type": attachment["mime_type"], "size": len(data)})
+        index[(message["id"], attachment["filename"])] = {"data": base64.urlsafe_b64encode(data).decode()}
+
+    def load(gmail, since, until, attachment_index=None, since_at=None):
+        if attachment_index is not None:
+            attachment_index.update(index)
+        return {case["id"]: thread}
     lookup = MagicMock()
     lookup.return_value.matching.return_value = False
     with patch("app.google_integration.google_credentials", return_value=MagicMock()), \
             patch("app.google_integration.build"), \
-            patch("app.google_integration.load_threads", return_value={case["id"]: thread}), \
+            patch("app.google_integration.load_threads", side_effect=load), \
             patch("app.google_integration.CalendarLookup", lookup), \
             patch("app.google_integration.datetime", wraps=datetime) as clock:
         clock.now.return_value = datetime.fromisoformat(CASES["now"])
         sync_google(date(2031, 5, 10), date(2031, 5, 12))
     with connect() as db:
         meetings = [dict(row) for row in db.execute("SELECT title, starts_at FROM events")]
-        tasks = [dict(row) for row in db.execute("SELECT title, responsible FROM tasks")]
+        tasks = [dict(row) for row in db.execute("SELECT title, responsible, due_at, inferred_fields FROM tasks")]
+        notes = " ".join(row[0] or "" for row in db.execute("SELECT inferred_fields FROM events UNION ALL SELECT inferred_fields FROM tasks"))
     expect, problems = case["expect"], []
     if "meetings" in expect and len(meetings) != expect["meetings"]:
         problems.append(f"reuniões={len(meetings)} (esperado {expect['meetings']})")
@@ -111,6 +125,10 @@ def run_email(case: dict) -> list[str]:
         problems.append(f"horário={[row['starts_at'] for row in meetings]}")
     if "tasks" in expect and len(tasks) != expect["tasks"]:
         problems.append(f"tarefas={len(tasks)} (esperado {expect['tasks']})")
+    if "task_due" in expect and not any((row["due_at"] or "").startswith(expect["task_due"]) for row in tasks):
+        problems.append(f"prazo={[row['due_at'] for row in tasks]} (esperado {expect['task_due']})")
+    if "note_contains" in expect and expect["note_contains"] not in notes:
+        problems.append(f"observação sem “{expect['note_contains']}”")
     if "tasks_min" in expect and len(tasks) < expect["tasks_min"]:
         problems.append(f"tarefas={len(tasks)} (mínimo {expect['tasks_min']})")
     return problems

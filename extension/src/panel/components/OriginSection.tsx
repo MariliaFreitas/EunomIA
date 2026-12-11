@@ -1,7 +1,8 @@
 import { ArrowSquareOutIcon, CaretDownIcon, FileIcon, GoogleDriveLogoIcon, PaperclipIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { formatDue } from "../lib/format";
-import { useOrigin } from "../lib/queries";
+import { useAnalyzeAttachment, useOrigin } from "../lib/queries";
+import { useToast } from "./Toast";
 import type { ApprovalItem, RecordOrigin, TimelineEntry } from "../lib/types";
 import { Skeleton, cn } from "./ui";
 
@@ -23,14 +24,18 @@ const ACTION_TONE: Record<TimelineEntry["action"], string> = {
     information: "bg-ink-3",
 };
 
+// "Enviado para análise" descreve o que a EunomIA fez; não afirma que o modelo interpretou corretamente o arquivo.
 const ANALYSIS_LABEL: Record<NonNullable<RecordOrigin["attachments"][number]["analysis"]>, string> = {
-    analyzed: "Lido pela EunomIA",
+    analyzed: "Conteúdo enviado para análise",
+    analyzed_partial: "Enviado em parte (texto longo)",
     unsupported: "Formato não suportado",
     too_large: "Grande demais para leitura",
     unreadable: "Não foi possível ler",
-    skipped_limit: "Não lido (limite por conversa)",
-    embedded_image: "Imagem do corpo do e-mail (não analisada)",
+    skipped_limit: "Não analisado (limite de anexos por conversa)",
+    embedded_image: "Imagem decorativa do corpo (logo ou ícone); não analisada",
 };
+
+const ON_DEMAND = new Set(["skipped_limit", "embedded_image"]);
 
 const personName = (author: string) => author.replace(/<[^>]+>/, "").replace(/"/g, "").trim() || author;
 
@@ -43,7 +48,19 @@ export function OriginSection({ item }: { item: ApprovalItem }) {
     const [open, setOpen] = useState(false);
     const enabled = Boolean(item.record.has_origin);
     const origin = useOrigin(item.kind, item.record.id, enabled && open);
+    const analyze = useAnalyzeAttachment();
+    const toast = useToast();
     if (!enabled) return null;
+
+    function runAnalysis(messageId: string, filename: string) {
+        analyze.mutate({ messageId, filename }, {
+            onSuccess: (result) => toast(result.analysis === "analyzed" || result.analysis === "analyzed_partial" ? "ok" : "info",
+                result.analysis === "analyzed" || result.analysis === "analyzed_partial"
+                    ? `“${filename}” enviado para análise.${result.pending_items ? ` ${result.pending_items === 1 ? "1 nova pendência" : `${result.pending_items} novas pendências`} para revisar.` : " Nenhuma informação nova foi identificada."}`
+                    : `Não foi possível analisar “${filename}”.`),
+            onError: (error) => toast("danger", error.message),
+        });
+    }
 
     const data = origin.data;
     const gmail = safeUrl(data?.gmail_url);
@@ -131,6 +148,16 @@ export function OriginSection({ item }: { item: ApprovalItem }) {
                                                         {attachment.mime_type || "arquivo"}
                                                         {attachment.analysis ? ` · ${ANALYSIS_LABEL[attachment.analysis]}` : ""}
                                                     </span>
+                                                    {attachment.analysis && ON_DEMAND.has(attachment.analysis) && attachment.message_id && (
+                                                        <button
+                                                            type="button"
+                                                            disabled={analyze.isPending}
+                                                            onClick={() => runAnalysis(attachment.message_id!, attachment.filename)}
+                                                            className="mt-1 text-[11.5px] font-semibold text-accent-ink underline disabled:opacity-60"
+                                                        >
+                                                            {analyze.isPending && analyze.variables?.filename === attachment.filename ? "Analisando…" : "Analisar este anexo"}
+                                                        </button>
+                                                    )}
                                                 </span>
                                             </li>
                                         ))}

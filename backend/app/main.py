@@ -1,6 +1,6 @@
 import json
 import os
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -1159,28 +1159,10 @@ def google_callback(request: Request, code: str | None = None, state: str | None
     return RedirectResponse(f"{frontend_origin}/?google=connected")
 
 
-@app.post("/api/integrations/google/sync")
-@account_operation
-def google_sync(request: GoogleSyncRequest | None = None):
-    request = request or GoogleSyncRequest()
-    now = datetime.now(scan_timezone())
-    since_at = None
-    if request.last_hours is not None or (request.email_since is None and request.email_until is None):
-        since_at = now - timedelta(hours=request.last_hours or 24)
-        email_since, email_until = since_at.date(), now.date()
-    else:
-        email_until = request.email_until or now.date()
-        email_since = request.email_since or email_until
-    if email_since > email_until:
-        raise HTTPException(
-            status_code=422,
-            detail="A data inicial deve ser anterior ou igual à data final.",
-        )
-    if email_until > now.date():
-        raise HTTPException(status_code=422, detail="A data final não pode ser futura.")
+def _run_sync(run):
+    """Executa uma varredura e traduz as falhas do Gemini e do Google em respostas com orientação."""
     try:
-        result = (sync_google(email_since, email_until, since_at=since_at) if since_at
-                  else sync_google(email_since, email_until))
+        return run()
     except GeminiUnavailableError as error:
         raise HTTPException(
             status_code=503, detail=str(error), headers={"Retry-After": "30"}
@@ -1209,10 +1191,64 @@ def google_sync(request: GoogleSyncRequest | None = None):
             status_code=502,
             detail=f"Falha ao sincronizar com o Google: {error}",
         ) from error
+
+
+@app.post("/api/integrations/google/sync")
+@account_operation
+def google_sync(request: GoogleSyncRequest | None = None):
+    request = request or GoogleSyncRequest()
+    now = datetime.now(scan_timezone())
+    since_at = None
+    if request.last_hours is not None or (request.email_since is None and request.email_until is None):
+        since_at = now - timedelta(hours=request.last_hours or 24)
+        email_since, email_until = since_at.date(), now.date()
+    else:
+        email_until = request.email_until or now.date()
+        email_since = request.email_since or email_until
+    if email_since > email_until:
+        raise HTTPException(
+            status_code=422,
+            detail="A data inicial deve ser anterior ou igual à data final.",
+        )
+    if email_until > now.date():
+        raise HTTPException(status_code=422, detail="A data final não pode ser futura.")
+    result = _run_sync(lambda: sync_google(email_since, email_until, since_at=since_at) if since_at
+                       else sync_google(email_since, email_until))
     result = {**result, "range": {"since": since_at.isoformat() if since_at else email_since.isoformat(),
                                   "until": now.isoformat() if since_at else email_until.isoformat(),
                                   "last_hours": request.last_hours or (24 if since_at else None)}}
     return {"result": result}
+
+
+class AttachmentAnalysisRequest(BaseModel):
+    message_id: str = Field(min_length=1)
+    filename: str = Field(min_length=1)
+
+
+@app.post("/api/attachments/analyze")
+@account_operation
+def analyze_attachment(request: AttachmentAnalysisRequest):
+    """Analisa um anexo que a varredura não leu (imagem decorativa ou acima do limite), a pedido do usuário."""
+    with connect() as connection:
+        email = connection.execute(
+            "SELECT provider_id, mailbox, received_at, attachments_json FROM emails WHERE provider_id=? AND user_id='demo'",
+            (request.message_id,)).fetchone()
+        if email is None:
+            raise HTTPException(status_code=404, detail="Mensagem não encontrada. Faça uma nova varredura.")
+        attachments = json.loads(email["attachments_json"] or "[]")
+        if not any(item.get("filename") == request.filename for item in attachments):
+            raise HTTPException(status_code=404, detail="Anexo não encontrado nesta mensagem.")
+        connection.execute(
+            "INSERT INTO attachment_requests(message_id, filename, requested_at) VALUES (?,?,?) "
+            "ON CONFLICT(message_id, filename) DO NOTHING",
+            (request.message_id, request.filename, datetime.now(timezone.utc).isoformat()))
+    day = datetime.fromisoformat(email["received_at"]).astimezone(scan_timezone()).date()
+    result = _run_sync(lambda: sync_google(day, day, email["mailbox"] or None))
+    with connect() as connection:
+        row = connection.execute("SELECT attachments_json FROM emails WHERE provider_id=?", (request.message_id,)).fetchone()
+    status = next((item.get("analysis") for item in json.loads(row["attachments_json"] or "[]")
+                   if item.get("filename") == request.filename), None)
+    return {"filename": request.filename, "analysis": status, "pending_items": result.get("pending_items", 0)}
 
 
 @app.get("/api/agenda")

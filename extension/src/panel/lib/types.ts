@@ -203,7 +203,9 @@ export interface RecordOrigin {
         filename: string;
         mime_type: string;
         size: number;
-        analysis: "analyzed" | "unsupported" | "too_large" | "unreadable" | "skipped_limit" | "embedded_image" | null;
+        analysis: "analyzed" | "analyzed_partial" | "unsupported" | "too_large" | "unreadable" | "skipped_limit" | "embedded_image" | null;
+        /** Mensagem do anexo, usada para pedir a análise de um anexo que a varredura não leu. */
+        message_id?: string;
         received_at: string;
         sender: string;
         url: string | null;

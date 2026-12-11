@@ -203,6 +203,19 @@ export function useCalendarReconcile(enabled: boolean, onChange: (updated: numbe
     return query;
 }
 
+export function useAnalyzeAttachment() {
+    const refresh = useRefreshAll();
+    const client = useQueryClient();
+    return useMutation({
+        mutationFn: ({ messageId, filename }: { messageId: string; filename: string }) =>
+            api.analyzeAttachment(messageId, filename),
+        onSettled: async () => {
+            await client.invalidateQueries({ queryKey: ["origin"] });
+            await refresh();
+        },
+    });
+}
+
 export function useRestoreMeeting() {
     const refresh = useRefreshAll();
     return useMutation({

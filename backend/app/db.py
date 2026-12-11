@@ -272,6 +272,10 @@ def initialize_database():
             # '' = vínculo sem pendência; 'unverified' = tarefa antiga cuja conta Google ainda não foi identificada.
             connection.execute("ALTER TABLE tasks ADD COLUMN provider_link TEXT NOT NULL DEFAULT ''")
         connection.execute("CREATE TABLE IF NOT EXISTS user_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        # Anexos que o usuário pediu para analisar (imagens decorativas ou acima do limite por conversa).
+        connection.execute("""CREATE TABLE IF NOT EXISTS attachment_requests (
+            message_id TEXT NOT NULL, filename TEXT NOT NULL, requested_at TEXT NOT NULL,
+            PRIMARY KEY (message_id, filename))""")
 
         email_columns = {
             row["name"] for row in connection.execute("PRAGMA table_info(emails)")

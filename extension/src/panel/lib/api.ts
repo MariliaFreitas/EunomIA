@@ -147,6 +147,12 @@ export const api = {
             .get<RecordOrigin>(`${path(kind === "meeting" ? "/api/events" : "/api/tasks", id)}/origin`)
             .then((r) => r.data),
 
+    analyzeAttachment: (messageId: string, filename: string) =>
+        http
+            .post<{ filename: string; analysis: string | null; pending_items: number }>(
+                "/api/attachments/analyze", { message_id: messageId, filename }, { timeout: 0 })
+            .then((r) => r.data),
+
     reconcileCalendar: () =>
         http.post<ReconcileResult>("/api/calendar/reconcile", null, { timeout: 60_000 }).then((r) => r.data),
 

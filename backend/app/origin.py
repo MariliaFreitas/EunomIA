@@ -69,6 +69,7 @@ def record_origin(table: str, record_id: str) -> dict | None:
                 "mime_type": attachment.get("mime_type", ""),
                 "size": attachment.get("size", 0),
                 "analysis": attachment.get("analysis"),
+                "message_id": item["provider_id"],
                 "received_at": item["received_at"],
                 "sender": item["sender"],
                 "url": url,
