@@ -34,7 +34,7 @@ from .google_integration import (
     update_calendar_event,
 )
 from .models import MeetingRecord, TaskDeadlineRecord
-from .calendar_sync import reconcile_calendar
+from .calendar_sync import reconcile_calendar, reconcile_tasks
 from .origin import record_origin, task_notes
 from .participants import valid_email
 
@@ -1073,7 +1073,12 @@ def task_origin(task_id: UUID):
 def calendar_reconcile():
     """EV-04: reflete na EunomIA exclusões e alterações feitas direto no Google Calendar."""
     try:
-        return reconcile_calendar()
+        result = reconcile_calendar()
+        try:
+            result["tasks"] = reconcile_tasks()
+        except HttpError:
+            result["tasks"] = {"errors": 1}
+        return result
     except GoogleReauthorizationRequired as error:
         raise HTTPException(status_code=401, detail=str(error)) from error
 
@@ -1141,7 +1146,17 @@ def google_sync(request: GoogleSyncRequest | None = None):
         ) from error
     except GoogleReauthorizationRequired as error:
         raise HTTPException(status_code=401, detail=str(error)) from error
-    except (HttpError, GoogleAuthError, OSError, RuntimeError) as error:
+    except HttpError as error:
+        # O cliente do Google já repetiu a chamada com espera; aqui só resta orientar o usuário.
+        if error.resp.status == 429 or (error.resp.status == 403 and b"ateLimitExceeded" in (error.content or b"")):
+            raise HTTPException(
+                status_code=503,
+                detail="O Google limitou temporariamente as consultas ao Gmail. Nada foi perdido; "
+                       "tente a varredura de novo em alguns minutos.",
+                headers={"Retry-After": "120"},
+            ) from error
+        raise HTTPException(status_code=502, detail=f"Falha ao sincronizar com o Google: {error}") from error
+    except (GoogleAuthError, OSError, RuntimeError) as error:
         raise HTTPException(
             status_code=502,
             detail=f"Falha ao sincronizar com o Google: {error}",

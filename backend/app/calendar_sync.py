@@ -149,3 +149,68 @@ def reconcile_calendar() -> dict:
                    {"before": previous, "after": {"title": title, "starts_at": starts_at, "ends_at": ends_at, "location": location}})
             summary["updated"] += 1
     return summary
+
+
+TASKS_SCOPE = "https://www.googleapis.com/auth/tasks"
+
+
+def reconcile_tasks() -> dict:
+    """Reflete na EunomIA conclusão, reabertura, exclusão e edição feitas direto no Google Tasks.
+
+    Uma tarefa excluída no Google é marcada como cancelada e nunca é recriada.
+    """
+    summary = {"checked": 0, "completed": 0, "reopened": 0, "deleted": 0, "updated": 0, "errors": 0}
+    with connect() as connection:
+        rows = connection.execute(
+            """SELECT id, title, due_at, status, provider_id FROM tasks WHERE user_id=? AND status IN ('confirmed','done')
+               AND pending_action IS NULL AND provider_id IS NOT NULL AND provider_id != ''""",
+            (USER_ID,),
+        ).fetchall()
+    if not rows:
+        return summary
+    credentials = google_credentials()
+    if credentials is None or not credentials.has_scopes([TASKS_SCOPE]):
+        return summary
+    service = build("tasks", "v1", credentials=credentials)
+    tz = scan_timezone()
+    with connect() as connection:
+        for row in rows:
+            summary["checked"] += 1
+            try:
+                remote = service.tasks().get(tasklist="@default", task=row["provider_id"]).execute()
+            except HttpError as error:
+                if error.resp.status in {404, 410}:
+                    remote = {"deleted": True}
+                else:
+                    summary["errors"] += 1
+                    continue
+            except (GoogleAuthError, OSError):
+                summary["errors"] += 1
+                continue
+            if remote.get("deleted"):
+                connection.execute("UPDATE tasks SET status='cancelled' WHERE id=? AND status IN ('confirmed','done')", (row["id"],))
+                _audit(connection, "deadline", row["id"], "deleted_in_google", row["status"], "cancelled")
+                summary["deleted"] += 1
+                continue
+            status = "done" if remote.get("status") == "completed" else "confirmed"
+            title = (remote.get("title") or row["title"]).strip() or row["title"]
+            due_at = row["due_at"]
+            remote_due = str(remote.get("due") or "")[:10]
+            if remote_due:
+                local = datetime.fromisoformat(row["due_at"]).astimezone(tz) if row["due_at"] else None
+                if local is None or local.date().isoformat() != remote_due:
+                    clock = local.timetz() if local else time(23, 59, tzinfo=tz)
+                    due_at = datetime.combine(date.fromisoformat(remote_due), clock).isoformat()
+            elif row["due_at"]:
+                due_at = None
+            if status != row["status"]:
+                summary["completed" if status == "done" else "reopened"] += 1
+                _audit(connection, "deadline", row["id"], "completed_in_google" if status == "done" else "reopened_in_google",
+                       row["status"], status)
+            if title != row["title"] or due_at != row["due_at"]:
+                summary["updated"] += 1
+                _audit(connection, "deadline", row["id"], "updated_from_google", row["status"], status,
+                       {"before": {"title": row["title"], "due_at": row["due_at"]}, "after": {"title": title, "due_at": due_at}})
+            connection.execute("UPDATE tasks SET status=?, title=?, due_at=? WHERE id=? AND pending_action IS NULL",
+                               (status, title, due_at, row["id"]))
+    return summary

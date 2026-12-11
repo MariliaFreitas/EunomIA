@@ -86,6 +86,8 @@ CHAT_SCHEMA = {
         "date_hint": {"type": "STRING", "description": "Período vago de dia citado (ex.: semana que vem)."},
         "time_window": {"type": "STRING", "enum": TIME_WINDOWS,
                         "description": "Faixa vaga de horário citada; vazio se houver horário exato."},
+        "other_requests": {"type": "ARRAY", "items": {"type": "STRING"},
+                           "description": "Outros pedidos distintos da mesma mensagem, resumidos; vazio se só houver um."},
     },
     "required": ["intent", "title", "date", "time", "duration_minutes", "participants", "event_refs"],
 }
@@ -285,6 +287,8 @@ Regras:
    inteiro e não use palavras genéricas como "call" ou "reunião" sozinhas; senão "".
 9. Consultas por situação usam status_filter (pending = aguardando aprovação, confirmed, cancelled,
    done = concluídas, overdue = vencidas) e record_type quando o usuário citar reuniões ou tarefas.
+10. Se a mensagem trouxer mais de um pedido (ex.: marcar reunião e criar tarefa), classifique o primeiro em intent
+   e resuma cada um dos demais em other_requests, sem misturar seus dados nos campos do primeiro.
 
 Resumo da conversa anterior: {context['summary'] or '(nenhum)'}
 Mensagens recentes: {json.dumps(context['recent'], ensure_ascii=False)}
@@ -1127,6 +1131,7 @@ def handle_message(session: dict, message: str) -> dict:
     }
     parsed = interpret(message, context)
     intent = parsed["intent"]
+    state["_other_requests"] = parsed.get("other_requests") or []
 
     if intent in {"create_meeting", "create_deadline"}:
         kind = "meeting" if intent == "create_meeting" else "deadline"
@@ -1279,14 +1284,27 @@ def handle_message(session: dict, message: str) -> dict:
     return {"reply": reply, "action": None}
 
 
+def _with_other_requests(result: dict, parsed_requests) -> dict:
+    """Pedidos adicionais da mesma mensagem nunca são descartados em silêncio."""
+    others = [_text(item) for item in parsed_requests or [] if _text(item)][:3]
+    if others:
+        listed = "; ".join(f"“{item}”" for item in others)
+        noun = "outro pedido" if len(others) == 1 else "outros pedidos"
+        result["reply"] += f"\n\nTambém identifiquei {noun}: {listed}. Quando terminarmos este, me peça e eu registro."
+        result["other_requests"] = others
+    return result
+
+
 def chat_turn(session_id: str | None, message: str) -> dict:
     session = load_session(session_id)
     append_message(session["id"], "user", message)
     try:
-        result = handle_message(session, message)
+        session["state"].pop("_other_requests", None)
+        result = _with_other_requests(handle_message(session, message), session["state"].pop("_other_requests", None))
     except (LookupError, ValueError) as error:
         raise ChatError(str(error)) from error
     finally:
+        session["state"].pop("_other_requests", None)
         save_session(session)
     append_message(session["id"], "assistant", result["reply"], {k: v for k, v in result.items() if k != "reply"})
     _maybe_summarize(session)

@@ -180,10 +180,12 @@ export function useCalendarReconcile(enabled: boolean, onChange: (updated: numbe
     });
     const { data } = query;
     const signature = data ? `${data.updated}:${data.cancelled}:${query.dataUpdatedAt}` : "";
+    const tasksChanged = Boolean(data?.tasks && ((data.tasks.completed ?? 0) + (data.tasks.reopened ?? 0)
+        + (data.tasks.deleted ?? 0) + (data.tasks.updated ?? 0)));
     useEffect(() => {
-        if (!data || (!data.updated && !data.cancelled)) return;
+        if (!data || (!data.updated && !data.cancelled && !tasksChanged)) return;
         void refresh();
-        onChange(data.updated, data.cancelled);
+        if (data.updated || data.cancelled) onChange(data.updated, data.cancelled);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [signature]);
     return query;

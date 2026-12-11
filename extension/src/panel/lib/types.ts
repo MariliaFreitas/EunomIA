@@ -212,6 +212,7 @@ export interface ReconcileResult {
     updated: number;
     cancelled: number;
     errors: number;
+    tasks?: { completed?: number; reopened?: number; deleted?: number; updated?: number; errors?: number };
 }
 
 export interface SyncRange {
