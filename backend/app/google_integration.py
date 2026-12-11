@@ -577,17 +577,38 @@ def delete_calendar_event(provider_id: str, calendar_id: str = "primary", accoun
         raise
 
 
+def tasks_account(inboxes: str = "") -> str | None:
+    """Conta em que o prazo deve ser criado: a caixa que recebeu o e-mail, se tiver permissão do Google Tasks.
+
+    Sem caixa de origem autorizada, usa a primeira conta conectada com essa permissão. Retorna None quando não há
+    contas identificadas por e-mail (integração antiga de conta única).
+    """
+    accounts = [account for account in integration_status()["accounts"] if account.get("email")]
+    allowed = [account["email"] for account in accounts if account["tasks_connected"]]
+    if not accounts:
+        return None
+    if not allowed:
+        raise ValueError("Reconecte sua conta Google para autorizar o acesso ao Google Tasks.")
+    wanted = [inbox.strip().casefold() for inbox in (inboxes or "").split(",") if inbox.strip()]
+    for inbox in wanted:
+        for email in allowed:
+            if email.casefold() == inbox:
+                return email
+    return allowed[0]
+
+
 def create_google_task(
     *,
     title: str,
     description: str,
     due_at: datetime | None,
+    account_email: str | None = None,
 ) -> str | None:
-    """Creates the accepted deadline in the user's default Google Tasks list."""
-    credentials = google_credentials()
+    """Creates the accepted deadline in the default Google Tasks list of the given account."""
+    credentials = google_credentials(account_email)
     if credentials is None:
         return None
-    if not integration_status()["tasks_connected"]:
+    if account_email is None and not integration_status()["tasks_connected"]:
         raise ValueError(
             "Reconecte sua conta Google para autorizar o acesso ao Google Tasks."
         )
@@ -786,6 +807,14 @@ def _attachment_note(extracted: dict) -> list[str]:
     return [f"Informação obtida do anexo “{name}”; confira o arquivo na origem."] if name else []
 
 
+def account_error_message(error: Exception) -> str:
+    if isinstance(error, (GoogleReauthorizationRequired, RefreshError)):
+        return "A autorização desta conta expirou ou foi revogada. Reconecte a conta para incluí-la na varredura."
+    if isinstance(error, HttpError) and getattr(error.resp, "status", None) in {403, 429}:
+        return "O Google limitou o acesso a esta conta no momento. Tente novamente em alguns minutos."
+    return "Não foi possível ler esta conta nesta varredura."
+
+
 @account_operation
 @diagnosed_scan
 def sync_google(
@@ -799,12 +828,23 @@ def sync_google(
     if account_email is None:
         accounts = google_account_entries()
         if accounts:
-            results = []
+            results, account_errors, failures = [], [], []
             for account in accounts:
-                result = sync_google(email_since, email_until, account["account_email"], **window)
+                try:
+                    result = sync_google(email_since, email_until, account["account_email"], **window)
+                except ValueError:
+                    # Erro de período informado pelo usuário vale para todas as contas.
+                    raise
+                except Exception as error:  # noqa: BLE001 - uma conta com problema não interrompe as demais
+                    failures.append(error)
+                    account_errors.append({"account_email": account["account_email"], "message": account_error_message(error)})
+                    note("accounts", "failed")
+                    continue
                 results.append(result)
                 for name, amount in result.get("diagnostics", {}).get("counts", {}).items():
                     count(name, amount)
+            if not results:
+                raise failures[0]
             skipped = {
                 key: sum(result["skipped"][key] for result in results)
                 for key in results[0]["skipped"]
@@ -816,6 +856,7 @@ def sync_google(
                 "pending_items": sum(result["pending_items"] for result in results),
                 "skipped": skipped,
                 "accounts_scanned": len(results),
+                "account_errors": account_errors,
             }
 
     credentials = google_credentials(account_email)

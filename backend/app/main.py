@@ -26,6 +26,7 @@ from .google_integration import (
     begin_oauth,
     create_calendar_event,
     create_google_task,
+    tasks_account,
     delete_calendar_event,
     finish_oauth,
     integration_status,
@@ -795,7 +796,7 @@ def review_or_complete_task(task_id: UUID, request: TaskReviewRequest):
         if request.status == "confirmed":
             task = connection.execute(
                 """
-                SELECT id, title, description, due_at
+                SELECT id, title, description, due_at, inbox_email
                 FROM tasks
                 WHERE id = ? AND user_id = 'demo'
                   AND status IN ('pending', 'detected')
@@ -808,7 +809,9 @@ def review_or_complete_task(task_id: UUID, request: TaskReviewRequest):
                     detail="Este prazo não pode ser confirmado neste estado.",
                 )
             try:
+                account = tasks_account(task["inbox_email"])
                 google_task_id = create_google_task(
+                    account_email=account,
                     title=task["title"],
                     description=task_notes(str(task_id), task["description"]),
                     due_at=(
@@ -845,11 +848,12 @@ def review_or_complete_task(task_id: UUID, request: TaskReviewRequest):
             result = connection.execute(
                 """
                 UPDATE tasks
-                SET status = 'confirmed', provider_id = COALESCE(?, provider_id)
+                SET status = 'confirmed', provider_id = COALESCE(?, provider_id),
+                    provider_account = CASE WHEN ? IS NOT NULL THEN ? ELSE provider_account END
                 WHERE id = ? AND user_id = 'demo'
                   AND status IN ('pending', 'detected')
                 """,
-                (google_task_id, str(task_id)),
+                (google_task_id, google_task_id, account or "", str(task_id)),
             )
             if result.rowcount == 0:
                 raise HTTPException(status_code=409, detail="O prazo foi alterado. Atualize a tela.")

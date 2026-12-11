@@ -162,19 +162,32 @@ def reconcile_tasks() -> dict:
     summary = {"checked": 0, "completed": 0, "reopened": 0, "deleted": 0, "updated": 0, "errors": 0}
     with connect() as connection:
         rows = connection.execute(
-            """SELECT id, title, due_at, status, provider_id FROM tasks WHERE user_id=? AND status IN ('confirmed','done')
+            """SELECT id, title, due_at, status, provider_id, provider_account FROM tasks WHERE user_id=? AND status IN ('confirmed','done')
                AND pending_action IS NULL AND provider_id IS NOT NULL AND provider_id != ''""",
             (USER_ID,),
         ).fetchall()
     if not rows:
         return summary
-    credentials = google_credentials()
-    if credentials is None or not credentials.has_scopes([TASKS_SCOPE]):
-        return summary
-    service = build("tasks", "v1", credentials=credentials)
+    services: dict[str, object] = {}
+
+    def service_for(account: str):
+        # Cada tarefa é lida na conta em que foi criada; tarefas antigas, sem conta registrada, na conta padrão.
+        if account not in services:
+            try:
+                credentials = google_credentials(account or None)
+            except (GoogleAuthError, OSError):
+                credentials = None
+            usable = credentials is not None and credentials.has_scopes([TASKS_SCOPE])
+            services[account] = build("tasks", "v1", credentials=credentials) if usable else None
+        return services[account]
+
     tz = scan_timezone()
     with connect() as connection:
         for row in rows:
+            service = service_for(row["provider_account"] or "")
+            if service is None:
+                # Conta desconectada ou sem permissão: não há como saber o estado; nada é alterado.
+                continue
             summary["checked"] += 1
             try:
                 remote = service.tasks().get(tasklist="@default", task=row["provider_id"]).execute()

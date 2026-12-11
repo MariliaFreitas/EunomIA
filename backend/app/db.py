@@ -265,6 +265,9 @@ def initialize_database():
             connection.execute("ALTER TABLE tasks ADD COLUMN inbox_email TEXT NOT NULL DEFAULT ''")
         if "timeline_json" not in task_columns:
             connection.execute("ALTER TABLE tasks ADD COLUMN timeline_json TEXT NOT NULL DEFAULT '[]'")
+        if "provider_account" not in task_columns:
+            # Conta Google em que a tarefa foi criada; vazio para tarefas anteriores (conta padrão).
+            connection.execute("ALTER TABLE tasks ADD COLUMN provider_account TEXT NOT NULL DEFAULT ''")
 
         email_columns = {
             row["name"] for row in connection.execute("PRAGMA table_info(emails)")
