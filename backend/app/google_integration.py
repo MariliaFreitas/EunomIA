@@ -21,6 +21,7 @@ from .event_matching import classify, people
 from . import attachments as attachment_reader
 from .participants import candidates as participant_candidates
 from .scan_diagnostics import diagnosed_scan, count, note
+from .features import productivity
 
 SCOPES = [
     "https://www.googleapis.com/auth/gmail.readonly",
@@ -88,6 +89,8 @@ EMAIL_EVENT_SCHEMA = {
         "location": {"type": "STRING"},
         "description": {"type": "STRING"},
         "preparation": {"type": "STRING"},
+        "preparation_tasks": {"type": "ARRAY", "items": {"type": "STRING"},
+                              "description": "Tarefas que o dono da caixa precisa concluir ANTES desta reuniao; vazio se nenhuma."},
         "responsible": {"type": "STRING"},
         "deadline_reference": {"type": "STRING"},
         "cancelled": {"type": "BOOLEAN"},
@@ -134,7 +137,8 @@ EMAIL_EVENT_SCHEMA = {
 
 
 THREAD_SCHEMA = {"type": "OBJECT", "properties": {
-    "records": {"type": "ARRAY", "items": EMAIL_EVENT_SCHEMA}
+    "records": {"type": "ARRAY", "items": EMAIL_EVENT_SCHEMA},
+    "delegations": productivity.DELEGATION_SCHEMA,
 }, "required": ["records"]}
 
 
@@ -890,6 +894,24 @@ def _attachment_note(extracted: dict) -> list[str]:
     return notes
 
 
+def scan_cursor(account_email: str) -> datetime | None:
+    with connect() as connection:
+        row = connection.execute("SELECT last_scan_at FROM scan_cursors WHERE account_email=?", (account_email,)).fetchone()
+    return datetime.fromisoformat(row["last_scan_at"]) if row else None
+
+
+def _advance_scan_cursor(account_email: str, window_start: datetime, started: datetime, covers_today: bool) -> None:
+    """Avança o marco da conta só quando a varredura cobriu de forma contínua o período desde o marco anterior."""
+    if not covers_today:
+        return
+    current = scan_cursor(account_email)
+    if current is None or window_start <= current:
+        with connect() as connection:
+            connection.execute("INSERT INTO scan_cursors(account_email, last_scan_at) VALUES (?,?) "
+                               "ON CONFLICT(account_email) DO UPDATE SET last_scan_at=excluded.last_scan_at",
+                               (account_email, started.isoformat()))
+
+
 def account_error_message(error: Exception) -> str:
     if isinstance(error, (GoogleReauthorizationRequired, RefreshError)):
         return "A autorização desta conta expirou ou foi revogada. Reconecte a conta para incluí-la na varredura."
@@ -906,15 +928,30 @@ def sync_google(
     account_email: str | None = None,
     *,
     since_at: datetime | None = None,
+    incremental: bool = False,
 ) -> dict:
     window = {"since_at": since_at} if since_at else {}
     if account_email is None:
         accounts = google_account_entries()
         if accounts:
-            results, account_errors, failures = [], [], []
+            results, account_errors, failures, ranges = [], [], [], []
             for account in accounts:
+                started = datetime.now(scan_timezone())
+                account_window = dict(window)
+                if incremental:
+                    # Desde a última varredura concluída desta conta (com 10 minutos de sobreposição) ou 24 horas.
+                    cursor = scan_cursor(account["account_email"])
+                    account_window = {"since_at": max(cursor - timedelta(minutes=10), started - timedelta(days=30))
+                                      if cursor else started - timedelta(hours=24)}
+                start_of_window = account_window.get("since_at") or (
+                    datetime.combine(email_since, datetime.min.time(), scan_timezone()) if email_since else started - timedelta(days=30))
                 try:
-                    result = sync_google(email_since, email_until, account["account_email"], **window)
+                    result = sync_google(account_window["since_at"].date() if "since_at" in account_window else email_since,
+                                         email_until if not incremental else started.date(), account["account_email"],
+                                         **account_window)
+                except ValueError:
+                    # Erro de período informado pelo usuário vale para todas as contas.
+                    raise
                 except ValueError:
                     # Erro de período informado pelo usuário vale para todas as contas.
                     raise
@@ -924,6 +961,9 @@ def sync_google(
                     note("accounts", "failed")
                     continue
                 results.append(result)
+                ranges.append({"account_email": account["account_email"], "since": start_of_window.isoformat()})
+                _advance_scan_cursor(account["account_email"], start_of_window, started,
+                                     covers_today=email_until is None or email_until >= started.date() or incremental)
                 for name, amount in result.get("diagnostics", {}).get("counts", {}).items():
                     count(name, amount)
             if not results:
@@ -940,6 +980,7 @@ def sync_google(
                 "skipped": skipped,
                 "accounts_scanned": len(results),
                 "account_errors": account_errors,
+                "account_ranges": ranges,
             }
 
     credentials = google_credentials(account_email)
@@ -1098,6 +1139,9 @@ def sync_google(
                                 item["analysis"] = entry["status"]
                         connection.execute("UPDATE emails SET attachments_json=? WHERE id=?", (json.dumps(items, ensure_ascii=False), stored["id"]))
                 response = generate_structured_response(
+                    productivity.DELEGATION_RULES.format(mailbox=inbox_email or "desconhecido")
+                    + "Em preparation_tasks, liste o que o dono da caixa precisa fazer antes de cada reuniao (ex.: enviar a "
+                    "pauta, revisar a proposta), somente se a conversa disser. "
                     "Analise o contexto COMPLETO da conversa, em ordem cronologica. Retorne TODOS os compromissos independentes "
                     "e TODAS as tarefas, nao apenas um resumo. Use a decisao mais recente PARA CADA ITEM: uma resposta sobre uma "
                     "tarefa nao revoga automaticamente a reuniao. Diferencie proposta de horario, decisao final, reagendamento, "
@@ -1129,6 +1173,8 @@ def sync_google(
                 extracted_records = response.get("records", [response])
                 if not isinstance(extracted_records, list) or any(not isinstance(record, dict) for record in extracted_records):
                     raise RuntimeError("O detector retornou uma lista de compromissos inválida.")
+                count("delegations", productivity.store_delegations(
+                    connection, original_thread, ordered, response.get("delegations"), inbox_email))
             used = {"meeting": 0, "deadline": 0}
             count("identified_meetings", sum(item.get("record_type", "meeting") == "meeting" and bool(item.get("is_event") or item.get("cancelled")) for item in extracted_records))
             count("identified_tasks", sum(item.get("record_type") == "deadline" and bool(item.get("is_event") or item.get("cancelled") or item.get("completed")) for item in extracted_records))
@@ -1493,7 +1539,10 @@ def sync_google(
                     extracted.get("preparation") or ""
                 ).strip()
 
-                if preparation and is_new_or_changed and event["status"] in {"pending", "detected"}:
+                if is_new_or_changed and event["status"] in {"pending", "detected"} and extracted.get("preparation_tasks"):
+                    # Lista estruturada: uma tarefa por item, com prazo que acompanha a reunião.
+                    count("preparation_tasks", productivity.store_preparation(connection, event["id"], extracted["preparation_tasks"]))
+                elif preparation and is_new_or_changed and event["status"] in {"pending", "detected"}:
                     due_at = (
                         start_dt
                         - timedelta(hours=2)
@@ -1536,6 +1585,7 @@ def sync_google(
                         ),
                     )
 
+        productivity.realign_preparation(connection)
         for state in scan_states:
             connection.execute("INSERT INTO email_scan_state(user_id,thread_id,content_hash,records_json) VALUES (?,?,?,?) ON CONFLICT(user_id,thread_id) DO UPDATE SET content_hash=excluded.content_hash, records_json=excluded.records_json", state)
         _expire_unapproved_meetings(connection, datetime.now(timezone.utc))

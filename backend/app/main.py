@@ -65,6 +65,8 @@ class GoogleSyncRequest(BaseModel):
     email_until: date | None = None
     # MEL-05: "1 dia" significa as últimas 24 horas, não o dia civil; sem período, este é o padrão.
     last_hours: int | None = Field(default=None, ge=1, le=24 * 90)
+    # Desde a última varredura concluída de cada conta (varredura automática ou "só o que é novo").
+    incremental: bool = False
 
 
 class ChatRequest(BaseModel):
@@ -181,6 +183,12 @@ def _clean_attendees(values: list[str], organizer: str | None) -> list[str]:
     return cleaned
 
 
+from .productivity_api import router as productivity_router  # noqa: E402
+from .features.productivity import realign_preparation  # noqa: E402
+
+app.include_router(productivity_router)
+
+
 @app.on_event("startup")
 def startup():
     initialize_database()
@@ -194,7 +202,7 @@ def dashboard():
             """
             SELECT id, title, description, responsible, due_at,
                    deadline_reference, inferred_fields, sender, inbox_email, status, source,
-                   pending_action, pending_payload, previous_status
+                   pending_action, pending_payload, previous_status, snoozed_until, event_id, estimate_minutes
             FROM tasks
             WHERE user_id = 'demo' AND status IN ('pending', 'detected')
             ORDER BY due_at
@@ -256,7 +264,7 @@ def events():
                    inbox_email,
                    pending_action, pending_payload, previous_status, all_day,
                    participants_json, duplicate_candidates_json, review_only,
-                   attendees_json, participant_candidates_json, calendar_account, source_ref
+                   attendees_json, participant_candidates_json, calendar_account, source_ref, snoozed_until
             FROM events
             WHERE user_id = 'demo'
             ORDER BY starts_at
@@ -288,6 +296,7 @@ def events():
             participant_candidates=json.loads(row["participant_candidates_json"] or "[]"),
             calendar_account=row["calendar_account"] or "",
             has_origin=row["source"] == "email" and bool(row["source_ref"]),
+            snoozed_until=row["snoozed_until"],
         )
         for row in rows
     ]
@@ -297,6 +306,14 @@ def events():
 @app.patch("/api/events/{event_id}")
 @account_operation
 def review_event(event_id: UUID, request: EventReviewRequest):
+    result = _review_event(event_id, request)
+    # Remarcação ou cancelamento da reunião refletem nas tarefas preparatórias ligadas a ela.
+    with connect() as connection:
+        realign_preparation(connection)
+    return result
+
+
+def _review_event(event_id: UUID, request: EventReviewRequest):
     editable_fields = {
         "title",
         "description",
@@ -1198,6 +1215,11 @@ def _run_sync(run):
 def google_sync(request: GoogleSyncRequest | None = None):
     request = request or GoogleSyncRequest()
     now = datetime.now(scan_timezone())
+    if request.incremental:
+        result = _run_sync(lambda: sync_google(incremental=True))
+        starts = [item["since"] for item in result.get("account_ranges", [])]
+        return {"result": {**result, "range": {"since": min(starts) if starts else (now - timedelta(hours=24)).isoformat(),
+                                               "until": now.isoformat(), "last_hours": None, "incremental": True}}}
     since_at = None
     if request.last_hours is not None or (request.email_since is None and request.email_until is None):
         since_at = now - timedelta(hours=request.last_hours or 24)

@@ -38,6 +38,7 @@ class MeetingRecord(BaseModel):
     participant_candidates: list[dict] = Field(default_factory=list)
     calendar_account: str = ""
     has_origin: bool = False
+    snoozed_until: str | None = None
     conflict: bool = False
     conflicts_with: list[MeetingConflict] = Field(default_factory=list)
 

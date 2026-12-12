@@ -272,6 +272,28 @@ def initialize_database():
             # '' = vínculo sem pendência; 'unverified' = tarefa antiga cuja conta Google ainda não foi identificada.
             connection.execute("ALTER TABLE tasks ADD COLUMN provider_link TEXT NOT NULL DEFAULT ''")
         connection.execute("CREATE TABLE IF NOT EXISTS user_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        for column, definition in {
+            "snoozed_until": "TEXT",          # adiada até; o prazo não muda
+            "estimate_minutes": "INTEGER",    # duração estimada para o planejamento
+            "prep_offset_minutes": "INTEGER", # preparação de reunião: minutos antes do início
+        }.items():
+            if column not in task_columns:
+                connection.execute(f"ALTER TABLE tasks ADD COLUMN {column} {definition}")
+        if "snoozed_until" not in {row["name"] for row in connection.execute("PRAGMA table_info(events)")}:
+            connection.execute("ALTER TABLE events ADD COLUMN snoozed_until TEXT")
+        connection.execute("""CREATE TABLE IF NOT EXISTS delegations (
+            id TEXT PRIMARY KEY, user_id TEXT NOT NULL, source_key TEXT NOT NULL UNIQUE, thread_id TEXT NOT NULL,
+            mailbox TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, assignee_name TEXT NOT NULL DEFAULT '',
+            assignee_email TEXT NOT NULL DEFAULT '', requested_message_id TEXT NOT NULL, requested_at TEXT,
+            due_at TEXT, status TEXT NOT NULL, last_update TEXT NOT NULL DEFAULT '', snoozed_until TEXT,
+            updated_at TEXT NOT NULL, resolved_at TEXT)""")
+        connection.execute("""CREATE TABLE IF NOT EXISTS reminders (
+            id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT NOT NULL, rule TEXT NOT NULL, at_time TEXT NOT NULL,
+            weekday INTEGER, monthday INTEGER, start_date TEXT, next_at TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+            snoozed_until TEXT, last_done_at TEXT, created_at TEXT NOT NULL)""")
+        # Última varredura concluída por conta, para a varredura incremental.
+        connection.execute("""CREATE TABLE IF NOT EXISTS scan_cursors (
+            account_email TEXT PRIMARY KEY, last_scan_at TEXT NOT NULL)""")
         # Anexos que o usuário pediu para analisar (imagens decorativas ou acima do limite por conversa).
         connection.execute("""CREATE TABLE IF NOT EXISTS attachment_requests (
             message_id TEXT NOT NULL, filename TEXT NOT NULL, requested_at TEXT NOT NULL,
