@@ -53,7 +53,7 @@ TODAY = NOW.date()
 TOMORROW = TODAY + timedelta(days=1)
 FRIDAY = TODAY + timedelta(days=(4 - TODAY.weekday()) % 7 or 7)
 MARIANA = "77777777-7777-4777-8777-777777777777"
-log = {"created_events": [], "updated_events": [], "created_tasks": [], "gemini_calls": 0, "sync": 0}
+log = {"created_events": [], "updated_events": [], "created_tasks": [], "gemini_calls": 0, "sync": 0, "advanced": False}
 remote_tasks = {}
 
 
@@ -102,6 +102,14 @@ def threads():
             {"id": "n1", "thread_id": "thr-newsletter", "subject": "Newsletter semanal", "sender": "news@site.test",
              "received_at": received, "snippet": "", "body": "Novidades da semana."},
         ],
+        # Chega à tarde (passo das 14h): pedido da Ana ao Bruno, respondido sem entrega.
+        **({"thr-pedido": [
+            {"id": "b1", "thread_id": "thr-pedido", "subject": "Planilha de custos", "sender": "Ana <ana.teste@exemplo.com>",
+             "received_at": (NOW - timedelta(days=4)).isoformat(), "snippet": "",
+             "body": f"Bruno, pode me enviar a planilha de custos até {TODAY - timedelta(days=1):%d/%m}?"},
+            {"id": "b2", "thread_id": "thr-pedido", "subject": "Re: Planilha de custos", "sender": "Bruno <bruno@cliente.test>",
+             "received_at": (NOW - timedelta(hours=1)).isoformat(), "snippet": "", "body": "Recebido, envio ainda esta semana."},
+        ]} if log["advanced"] else {}),
     }
 
 
@@ -123,6 +131,11 @@ def fake_extraction(prompt, schema, **kwargs):
                                            "summary": "Propôs amanhã às 14h."},
                                           {"message_id": message_id(prompt, "p2"), "author": "Ana", "action": "confirmation",
                                            "summary": "Confirmou 14h."}]}]}
+    if "Planilha de custos" in prompt:
+        return {"records": [], "delegations": [{
+            "title": "Enviar a planilha de custos", "assignee_name": "Bruno", "assignee_email": "bruno@cliente.test",
+            "requested_message_id": message_id(prompt, "b1"), "due_date": (TODAY - timedelta(days=1)).isoformat(),
+            "status": "acknowledged", "last_update": "Bruno respondeu que envia ainda esta semana."}]}
     if "Indicadores do trimestre" in prompt:
         return {"records": [{"is_event": True, "record_type": "deadline", "title": "Enviar indicadores consolidados",
                              "date": FRIDAY.isoformat(), "time": "", "duration_minutes": 0,
@@ -142,6 +155,8 @@ def parsed(intent, **fields):
 
 def fake_interpret(message, context):
     text = message.casefold()
+    if "último valor negociado" in text:
+        return parsed("search_emails", query="último valor negociado com o cliente Atlas")
     if text.startswith("trecho de"):
         return parsed("create_deadline", title="Revisar minuta do contrato", date=FRIDAY.isoformat())
     if "pode registrar" in text:
@@ -178,6 +193,31 @@ def fake_create_task(**kwargs):
     return task_id
 
 
+def search_service():
+    """Gmail simulado para a pesquisa nos e-mails (passo das 12h)."""
+    stamp = lambda days: str(int((NOW - timedelta(days=days)).timestamp() * 1000))  # noqa: E731
+    messages = {
+        "a1": {"id": "a1", "threadId": "thr-proposta", "internalDate": stamp(9), "labelIds": [],
+               "payload": {"headers": [{"name": "Subject", "value": "Proposta comercial Atlas"},
+                                       {"name": "From", "value": "Carlos <carlos@cliente.test>"}]}, "text": "Valor inicial: R$ 48.000."},
+        "a2": {"id": "a2", "threadId": "thr-proposta", "internalDate": stamp(2), "labelIds": [],
+               "payload": {"headers": [{"name": "Subject", "value": "Re: Proposta comercial Atlas"},
+                                       {"name": "From", "value": "Carlos <carlos@cliente.test>"}]}, "text": "Fechamos em R$ 45.500."},
+    }
+    service = MagicMock()
+    service.users.return_value.messages.return_value.list.return_value.execute.return_value = {
+        "messages": [{"id": key} for key in messages]}
+    service.users.return_value.messages.return_value.get.side_effect = lambda userId, id, format: MagicMock(
+        execute=MagicMock(return_value=messages[id]))
+    return service
+
+
+def fake_search_answer(prompt, schema, **kwargs):
+    log["search_calls"] = log.get("search_calls", 0) + 1
+    return {"found": True, "answer": "O último valor negociado com a Atlas foi R$ 45.500, segundo o e-mail mais recente.",
+            "source_ids": ["a2"], "uncertainty": ""}
+
+
 def patches():
     credentials = MagicMock()
     credentials.has_scopes.return_value = True
@@ -201,6 +241,13 @@ def patches():
         patch("app.calendar_sync.google_credentials", return_value=credentials),
         patch("app.calendar_sync.build", side_effect=lambda *a, **k: tasks_service()),
         patch("app.features.chat_engine.interpret", side_effect=fake_interpret),
+        patch("app.productivity_api.gmail_services", side_effect=lambda: [("ana.teste@exemplo.com", search_service())]),
+        patch("app.productivity_api.read_body", side_effect=lambda gmail, message: message["text"]),
+        patch("app.features.productivity.generate_structured_response", side_effect=fake_search_answer),
+        patch("app.features.productivity.generate_natural_response",
+              side_effect=lambda prompt: "Olá, Bruno! Retomando a planilha de custos, que estava prevista para ontem. "
+                                         "Consegue me enviar até amanhã?"),
+        patch("app.productivity_api.busy_in_google", return_value=[]),
         patch("app.features.chat_engine.generate_natural_response",
               side_effect=lambda prompt: "Resumo." if prompt.startswith("Resuma") else
               "Posso marcar reuniões, registrar prazos e consultar sua agenda e suas tarefas."),
@@ -212,6 +259,8 @@ class Stats(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/advance":
+            log["advanced"] = True  # novos e-mails chegam (passo das 14h)
         body = json.dumps(log, default=str).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -334,12 +383,58 @@ JOURNEY = COMMON + r"""
  });
  await step('JOR-12h00',async()=>{
    tab('Conversa').click();
-   await say('qual foi o último valor negociado com o cliente Atlas?','Posso marcar');
-   throw new Error('sem pesquisa contextual em e-mails (MEL-11 não implementada): a EunomIA não responde a pergunta');
+   await say('qual foi o último valor negociado com o cliente Atlas?','R$ 45.500');
+   await wait(()=>has('Fontes:'),'resposta sem fontes');
+   const source=[...document.querySelectorAll('[aria-label="Fontes"] a')].find(a=>a.textContent.includes('Re: Proposta comercial Atlas'));
+   check(source&&source.href.startsWith('https://mail.google.com/'),'fonte sem link para o Gmail');
+   await shot('jor-1200-pesquisa-emails');
+   return 'resposta com o valor mais recente e a mensagem de origem com link para o Gmail';
  });
- await step('JOR-14h00',async()=>{throw new Error('sem acompanhamento de solicitações a terceiros (MEL-09 não implementada)')});
- await step('JOR-15h00',async()=>{throw new Error('sem preparação de cobrança (MEL-09 não implementada)')});
- await step('JOR-16h00',async()=>{throw new Error('sem planejamento de tarefas pela disponibilidade (MEL-18 não implementada)')});
+ await step('JOR-14h00',async()=>{
+   await fetch('http://127.0.0.1:%STATS%/advance');
+   document.querySelector('[aria-label="Varrer e-mails"]').click();
+   await wait(()=>button('Varrer só o que chegou'),'opção de varredura incremental ausente');
+   button('Varrer só o que chegou').click();
+   await wait(()=>has('Varredura concluída'),'varredura incremental não concluiu');
+   tab('Visão geral').click();
+   await wait(()=>has('Aguardando terceiros')&&has('Enviar a planilha de custos'),'pedido a terceiros não apareceu');
+   check(has('Respondeu sem concluir'),'resposta sem entrega não foi diferenciada de resolução');
+   check(has('prazo vencido'),'prazo vencido não sinalizado');
+   await shot('jor-1400-aguardando-terceiros');
+   return 'novo e-mail lido na varredura incremental; pedido ao Bruno marcado como respondido sem entrega e com prazo vencido';
+ });
+ await step('JOR-15h00',async()=>{
+   const card=[...document.querySelectorAll('section')].find(s=>s.textContent.includes('Aguardando terceiros'));
+   button('Preparar cobrança',card).click();
+   const dialog=()=>document.querySelector('[aria-labelledby="followup-title"]');
+   await wait(()=>dialog()?.querySelector('textarea')?.value.includes('Bruno'),'rascunho de cobrança não apareceu');
+   check(dialog().textContent.includes('Baseado no histórico')&&dialog().textContent.includes('Feito em'),'fatos do histórico ausentes');
+   check(dialog().textContent.includes('não envia mensagens'),'aviso de que nada é enviado ausente');
+   let opened='';const original=window.open;window.open=(u)=>{opened=String(u);return null};
+   button('Abrir no Gmail',dialog()).click();window.open=original;
+   check(opened.includes('view=cm')&&opened.includes('bruno%40cliente.test'),'link de composição do Gmail incorreto: '+opened);
+   await shot('jor-1500-cobranca');
+   button('Copiar',dialog());
+   dialog().querySelector('[aria-label="Fechar"]').click();
+   await wait(()=>!dialog(),'diálogo de cobrança não fechou');
+   return 'rascunho com fatos do histórico; abre o Gmail para revisão, sem envio automático';
+ });
+ await step('JOR-16h00',async()=>{
+   tab('Visão geral').click(); await pause(200);
+   button('Ver sugestão de horários').click();
+   const sheet=()=>document.querySelector('[aria-labelledby="plan-title"]');
+   await wait(()=>sheet()&&sheet().querySelector('li'),'planejamento não apareceu');
+   const row=[...sheet().querySelectorAll('li')].find(li=>li.querySelector('button')&&li.textContent.includes('prazo'));
+   check(row,'nenhuma tarefa com horário sugerido');
+   const title=row.querySelector('span span').textContent;
+   await shot('jor-1600-planejamento');
+   button('Reservar',row).click();
+   await wait(()=>has('Bloco enviado para Aprovações'),'reserva não confirmada');
+   sheet().querySelector('[aria-label="Fechar"]').click();
+   tab('Aprovações').click();
+   await wait(()=>button('Foco: '+title),'bloco de foco não chegou a Aprovações');
+   return 'tarefas distribuídas nos horários livres; bloco “Foco: '+title+'” aguardando aprovação';
+ });
  await step('JOR-17h30',async()=>{
    const rec=await api('/api/calendar/reconcile',{method:'POST'});
    check(rec.tasks&&rec.tasks.errors===0,'reconciliação de tarefas com erro: '+JSON.stringify(rec.tasks));
