@@ -18,7 +18,7 @@ from ..account_session import connection_token
 from ..assistant import generate_natural_response, generate_structured_response
 from ..availability import WINDOWS, check_slot, free_slots
 from ..db import connect
-from ..mail_scan import parse_clock, scan_timezone
+from ..mail_scan import normalized, parse_clock, scan_timezone
 from ..participants import valid_email
 
 RECENT_MESSAGES = 10
@@ -28,8 +28,12 @@ WEEKDAYS = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"]
 
 INTENTS = [
     "create_meeting", "create_deadline", "provide_details", "confirm", "discard",
-    "query_agenda", "inspect_events", "cancel_events", "reschedule_event", "smalltalk",
+    "query_agenda", "inspect_events", "cancel_events", "reschedule_event",
+    "query_followups", "prepare_followup", "search_emails", "meeting_briefing", "plan_tasks",
+    "create_reminder", "snooze_item", "smalltalk",
 ]
+RECURRENCES = ["", "once", "daily", "weekdays", "weekly", "monthly"]
+LIST_ITEM = re.compile(r"^\s*(\d{1,2}[.)]|[-•*])\s+(\S.*)$")
 STATUS_FILTERS = ["", "pending", "confirmed", "cancelled", "done", "overdue", "all"]
 SELECTORS = ["", "first", "last", "earliest", "latest", "all", "active"]
 TIME_WINDOWS = ["", *WINDOWS]
@@ -88,7 +92,14 @@ CHAT_SCHEMA = {
         "time_window": {"type": "STRING", "enum": TIME_WINDOWS,
                         "description": "Faixa vaga de horário citada; vazio se houver horário exato."},
         "other_requests": {"type": "ARRAY", "items": {"type": "STRING"},
-                           "description": "Outros pedidos distintos da mesma mensagem, resumidos; vazio se só houver um."},
+                           "description": "Outros pedidos distintos da mesma mensagem, cada um reescrito como um pedido "
+                                          "completo e independente; vazio se só houver um."},
+        "query": {"type": "STRING", "description": "Pergunta a pesquisar nos e-mails (search_emails)."},
+        "person": {"type": "STRING", "description": "Nome ou e-mail da pessoa citada em pedidos a terceiros e cobranças."},
+        "recurrence": {"type": "STRING", "enum": RECURRENCES, "description": "Repetição de um lembrete."},
+        "weekday": {"type": "NUMBER", "description": "0=segunda ... 6=domingo para lembrete semanal; -1 se não citado."},
+        "monthday": {"type": "NUMBER", "description": "Dia do mês para lembrete mensal; 0 se não citado."},
+        "snooze_until": {"type": "STRING", "description": "YYYY-MM-DDTHH:MM até quando adiar (snooze_item)."},
     },
     "required": ["intent", "title", "date", "time", "duration_minutes", "participants", "event_refs"],
 }
@@ -268,6 +279,21 @@ Intenções:
   ("qual delas começa primeiro?", "e a segunda?", "como ficou o horário?", "qual ficou sendo?").
 - cancel_events: cancelar/desmarcar compromissos JÁ existentes (use event_refs ou selector).
 - reschedule_event: mudar data/horário de um compromisso JÁ existente (event_refs ou selector + novos date/time).
+- query_followups: o que outras pessoas estão devendo ao usuário, pedidos a terceiros sem resposta ("o que estou
+  aguardando?", "quem não me respondeu?", "o Bruno já mandou os indicadores?"); person quando citar alguém.
+- prepare_followup: preparar uma cobrança ou lembrete para alguém sobre um pedido feito ("prepare uma cobrança para
+  o Bruno", "escreva um follow-up sobre o contrato"); person e/ou title.
+- search_emails: pergunta cuja resposta está no conteúdo dos e-mails ("qual foi o último valor negociado com a
+  Atlas?", "o que a Carla disse sobre o prazo?"); query = a pergunta reescrita de forma completa.
+- meeting_briefing: preparar-se para uma reunião, resumo do contexto ou o que levar ("me prepare para a reunião com
+  a Mariana", "o que preciso saber para amanhã às 10h?"); event_refs/selector da reunião.
+- plan_tasks: organizar ou planejar as tarefas nos horários livres ("organize minhas tarefas pela agenda",
+  "quando consigo fazer minhas tarefas desta semana?").
+- create_reminder: lembrete, inclusive recorrente ("me lembre toda segunda às 9h de enviar o relatório"); title = o
+  que lembrar; time; date do primeiro dia se citado; recurrence (once, daily, weekdays, weekly, monthly), weekday,
+  monthday.
+- snooze_item: adiar uma pendência ou lembrete sem mudar o prazo ("me lembre disso amanhã", "adie essa para segunda");
+  snooze_until; event_refs/selector do item.
 - smalltalk: qualquer outra coisa.
 
 Regras:
@@ -289,7 +315,8 @@ Regras:
 9. Consultas por situação usam status_filter (pending = aguardando aprovação, confirmed, cancelled,
    done = concluídas, overdue = vencidas) e record_type quando o usuário citar reuniões ou tarefas.
 10. Se a mensagem trouxer mais de um pedido (ex.: marcar reunião e criar tarefa), classifique o primeiro em intent
-   e resuma cada um dos demais em other_requests, sem misturar seus dados nos campos do primeiro.
+   e reescreva cada um dos demais em other_requests como um pedido completo e independente (com o dia e as pessoas
+   que se aplicam a ele), sem misturar seus dados nos campos do primeiro.
 
 Resumo da conversa anterior: {context['summary'] or '(nenhum)'}
 Mensagens recentes: {json.dumps(context['recent'], ensure_ascii=False)}
@@ -1147,6 +1174,8 @@ def handle_message(session: dict, message: str) -> dict:
     parsed = interpret(message, context)
     intent = parsed["intent"]
     state["_other_requests"] = parsed.get("other_requests") or []
+    if state.get("reminder_draft") and intent in {"provide_details", "create_reminder"}:
+        return _reminder_turn(parsed, state, message)
 
     if intent in {"create_meeting", "create_deadline"}:
         kind = "meeting" if intent == "create_meeting" else "deadline"
@@ -1208,6 +1237,11 @@ def handle_message(session: dict, message: str) -> dict:
         if state.get("pending_cancel"):
             return {"reply": "Para cancelar, use o botão “Confirmar cancelamento” no cartão acima. "
                              "Assim nada é removido sem a sua confirmação explícita.", "action": None}
+        if state.get("queue"):
+            following = state["queue"].pop(0)
+            result = handle_message(session, following)
+            result["reply"] = f"Seguindo com o próximo pedido: “{following}”.\n\n" + result["reply"]
+            return result
         return {"reply": "Não há nada aguardando confirmação agora.", "action": None}
 
     if intent == "discard":
@@ -1272,6 +1306,9 @@ def handle_message(session: dict, message: str) -> dict:
                 (new_start.isoformat(), new_end.isoformat(), datetime.now(timezone.utc).isoformat(), target["ref"]),
             )
             staged = False if result.rowcount else stage_change(connection, target["ref"], target["title"], new_start.isoformat(), new_end.isoformat())
+            if result.rowcount:
+                from .productivity import realign_preparation
+                realign_preparation(connection)
         _set_active(state, target)
         if draft and draft.get("id") == target["ref"]:
             local = new_start.astimezone(scan_timezone())
@@ -1283,6 +1320,9 @@ def handle_message(session: dict, message: str) -> dict:
             return _updated_card(target["ref"], f"Enviei para Aprovações a mudança de “{target['title']}” para {_fmt(new_start)}. "
                                                 "O Google só será alterado depois que você confirmar.", "change_staged")
         return {"reply": "Esse compromisso não pode ser remarcado agora (ele tem uma decisão pendente).", "action": None}
+
+    if intent in PRODUCTIVITY_INTENTS:
+        return _productivity_turn(intent, parsed, state, known, message)
 
     try:
         reply = generate_natural_response(
@@ -1299,29 +1339,244 @@ def handle_message(session: dict, message: str) -> dict:
     return {"reply": reply, "action": None}
 
 
-def _with_other_requests(result: dict, parsed_requests) -> dict:
-    """Pedidos adicionais da mesma mensagem nunca são descartados em silêncio."""
-    others = [_text(item) for item in parsed_requests or [] if _text(item)][:3]
-    if others:
-        listed = "; ".join(f"“{item}”" for item in others)
-        noun = "outro pedido" if len(others) == 1 else "outros pedidos"
-        result["reply"] += f"\n\nTambém identifiquei {noun}: {listed}. Quando terminarmos este, me peça e eu registro."
-        result["other_requests"] = others
+def _with_other_requests(result: dict, parsed_requests, state: dict) -> dict:
+    """Pedidos adicionais da mesma mensagem entram na fila; a EunomIA oferece cada um ao terminar o atual."""
+    queue = state.setdefault("queue", [])
+    added = []
+    for item in [_text(value) for value in parsed_requests or [] if _text(value)][:5]:
+        if item not in queue:
+            queue.append(item)
+            added.append(item)
+    del queue[8:]
+    if added:
+        listed = "; ".join(f"“{item}”" for item in added)
+        noun = "outro pedido" if len(added) == 1 else "outros pedidos"
+        result["reply"] += (f"\n\nTambém identifiquei {noun}: {listed}. Quando terminarmos este, diga “sim” ou toque em "
+                            "“Tratar agora”.")
+        result["other_requests"] = added
+    elif queue and not _collecting(state):
+        result["reply"] += f"\n\nAinda falta: “{queue[0]}”. Quer que eu cuide disso agora?"
+    if queue:
+        result["queued_requests"] = list(queue)
+    else:
+        state.pop("queue", None)
     return result
+
+
+def _collecting(state: dict) -> bool:
+    draft = state.get("draft")
+    return bool((draft and draft.get("status") in {"collecting", "ready"}) or state.get("reminder_draft"))
+
+
+def split_list(message: str) -> list[str]:
+    """Itens de uma lista numerada ou com marcadores; vazio se a mensagem não for uma lista de pedidos."""
+    items = [found.group(2).strip() for line in message.splitlines() if (found := LIST_ITEM.match(line))]
+    return items if len(items) >= 2 else []
 
 
 def chat_turn(session_id: str | None, message: str) -> dict:
     session = load_session(session_id)
     append_message(session["id"], "user", message)
+    state = session["state"]
     try:
-        session["state"].pop("_other_requests", None)
-        result = _with_other_requests(handle_message(session, message), session["state"].pop("_other_requests", None))
+        state.pop("_other_requests", None)
+        queue = state.setdefault("queue", [])
+        if message.strip() in queue:
+            queue.remove(message.strip())  # “Tratar agora” num pedido da fila
+        items = [] if looks_like_dialogue(message) else split_list(message)
+        result = handle_message(session, items[0] if items else message)
+        extra = (items[1:] if items else []) + list(state.pop("_other_requests", None) or [])
+        result = _with_other_requests(result, extra, state)
     except (LookupError, ValueError) as error:
         raise ChatError(str(error)) from error
     finally:
-        session["state"].pop("_other_requests", None)
+        state.pop("_other_requests", None)
         save_session(session)
     append_message(session["id"], "assistant", result["reply"], {k: v for k, v in result.items() if k != "reply"})
     _maybe_summarize(session)
     save_session(session)
     return {**result, "session_id": session["id"], "new_session": session["is_new"]}
+
+
+# --------------------------------------------------------------------------- produtividade
+
+PRODUCTIVITY_INTENTS = {"query_followups", "prepare_followup", "search_emails", "meeting_briefing", "plan_tasks",
+                        "create_reminder", "snooze_item"}
+
+
+def _day_label(value: str | None) -> str:
+    if not value:
+        return ""
+    moment = datetime.fromisoformat(value)
+    return _fmt(moment)
+
+
+def _match_person(item: dict, person: str) -> bool:
+    person = person.casefold().strip()
+    return bool(person) and (person in (item.get("assignee_name") or "").casefold()
+                             or person in (item.get("assignee_email") or "").casefold())
+
+
+def _followup_line(item: dict) -> str:
+    who = item.get("assignee_name") or item.get("assignee_email") or "alguém"
+    waiting = f"há {item['waiting_days']} {'dia' if item['waiting_days'] == 1 else 'dias'}" if item.get("waiting_days") else "desde hoje"
+    state = "respondeu sem concluir" if item["status"] == "acknowledged" else "sem resposta"
+    late = " · prazo vencido" if item.get("overdue") else ""
+    return f"• {item['title']} — {who}, {state}, {waiting}{late}"
+
+
+def _productivity_turn(intent: str, parsed: dict, state: dict, known: list[dict], message: str) -> dict:
+    from . import productivity
+    if intent == "query_followups":
+        items = [item for item in productivity.list_followups() if not item["snoozed"]]
+        person = _text(parsed.get("person"))
+        if person:
+            items = [item for item in items if _match_person(item, person)]
+        if not items:
+            who = f" de {person}" if person else ""
+            return {"reply": f"Não há pedidos{who} aguardando resposta. Os pedidos que você faz por e-mail aparecem aqui "
+                             "depois da varredura.", "action": None}
+        shown = items[:LIST_LIMIT]
+        state["followups"] = [item["id"] for item in shown]
+        noun = "pedido aguardando" if len(items) == 1 else "pedidos aguardando"
+        more = f"\n…e mais {len(items) - len(shown)}." if len(items) > len(shown) else ""
+        return {"reply": f"{len(items)} {noun} terceiros:\n" + "\n".join(_followup_line(item) for item in shown) + more
+                         + "\n\nPosso preparar uma cobrança para qualquer um deles.",
+                "action": "followups", "followups": shown}
+
+    if intent == "prepare_followup":
+        items = productivity.list_followups()
+        person, title = _text(parsed.get("person")), _text(parsed.get("title"))
+        if person:
+            items = [item for item in items if _match_person(item, person)]
+        if title and len(items) > 1:
+            words = {word for word in normalized(title).split() if len(word) > 3}
+            narrowed = [item for item in items if words & set(normalized(item["title"]).split())]
+            items = narrowed or items
+        if not items and state.get("followups"):
+            items = [item for item in productivity.list_followups() if item["id"] in state["followups"][:1]]
+        if not items:
+            return {"reply": "Não encontrei um pedido a terceiros para cobrar. Pergunte “o que estou aguardando?” para ver "
+                             "a lista.", "action": None}
+        if len(items) > 1:
+            state["followups"] = [item["id"] for item in items[:LIST_LIMIT]]
+            return {"reply": "Qual destes pedidos você quer cobrar?\n" + "\n".join(_followup_line(item) for item in items[:5]),
+                    "action": "followups", "followups": items[:LIST_LIMIT]}
+        draft = productivity.followup_draft(items[0]["id"])
+        return {"reply": f"Rascunho de cobrança para {draft['to'] or items[0]['assignee_name']}:\n\n{draft['body']}\n\n"
+                         f"Baseado em: {'; '.join(draft['facts'])}. Nada foi enviado: revise e envie pelo Gmail.",
+                "action": "followup_draft", "draft": draft}
+
+    if intent == "search_emails":
+        from ..productivity_api import gmail_services, read_body
+        question = _text(parsed.get("query")) or message
+        result = productivity.search_emails(question, gmail_services(), read_body)
+        reply = result["answer"]
+        if result["sources"]:
+            reply += "\n\nFontes: " + "; ".join(
+                f"“{item['subject']}” ({item['sender'].split('<')[0].strip() or item['sender']}, "
+                f"{datetime.fromisoformat(item['received_at']).strftime('%d/%m/%Y')})" for item in result["sources"])
+        if result.get("uncertainty"):
+            reply += f"\n\nObservação: {result['uncertainty']}"
+        return {"reply": reply, "action": "email_answer" if result["sources"] else None, "sources": result["sources"],
+                "found": result["found"]}
+
+    if intent == "meeting_briefing":
+        targets = [item for item in _resolve(parsed.get("event_refs"), state, known, _text(parsed.get("selector")))
+                   if not item["ref"].startswith("task:") and item.get("source") != "google"]
+        if len(targets) != 1:
+            return {"reply": "Para qual reunião você quer se preparar? Pergunte “o que tenho amanhã?” e me diga qual.",
+                    "action": None}
+        _set_active(state, targets[0])
+        briefing = productivity.meeting_briefing(targets[0]["ref"], busy_in_google, with_summary=True)
+        lines = [f"Preparação para “{briefing['title']}” ({_day_label(briefing['starts_at'])})."]
+        if briefing["summary"]:
+            lines.append(briefing["summary"])
+        if briefing["preparation"]:
+            lines.append("Preparação: " + "; ".join(
+                f"{item['title']} ({'concluída' if item['status'] == 'done' else 'em aberto'})" for item in briefing["preparation"]))
+        if briefing["followups"]:
+            lines.append("Pendências com os participantes: " + "; ".join(item["title"] for item in briefing["followups"]))
+        if briefing["attachments"]:
+            lines.append("Anexos da conversa: " + ", ".join(item["filename"] for item in briefing["attachments"]))
+        if briefing["conflicts"]:
+            lines.append("Atenção: há conflito de horário com " + ", ".join(item["title"] for item in briefing["conflicts"]) + ".")
+        if len(lines) == 1:
+            lines.append("Não há histórico, anexos nem preparações registrados para esta reunião.")
+        return {"reply": "\n\n".join(lines), "action": "briefing", "event_id": briefing["id"]}
+
+    if intent == "plan_tasks":
+        days = 5
+        if _text(parsed.get("range_end")):
+            try:
+                days = max(1, min(14, (date.fromisoformat(parsed["range_end"]) - _now().date()).days + 1))
+            except ValueError:
+                days = 5
+        plan = productivity.plan_tasks(days, busy_in_google)
+        if not plan["plan"]:
+            return {"reply": "Você não tem tarefas abertas para planejar.", "action": None}
+        lines = []
+        for entry in plan["plan"][:LIST_LIMIT]:
+            if entry["slot_start"]:
+                when = _fmt(datetime.fromisoformat(entry["slot_start"]))
+                flag = " (prazo já vencido)" if entry["result"] == "overdue" else ""
+                lines.append(f"• {entry['title']}: {when}, {entry['estimate_minutes']} min{flag}")
+            else:
+                lines.append(f"• {entry['title']}: sem horário livre antes do prazo")
+        warning = f"\n\n{plan['warning']}" if plan.get("warning") else ""
+        return {"reply": "Sugestão de horários para as suas tarefas:\n" + "\n".join(lines)
+                         + "\n\nNada foi reservado. Em “Planejar tarefas”, na Visão geral, você reserva os blocos que quiser."
+                         + warning, "action": "plan", "plan": plan}
+
+    if intent == "create_reminder":
+        state["reminder_draft"] = {}
+        return _reminder_turn(parsed, state, message)
+
+    if intent == "snooze_item":
+        targets = _resolve(parsed.get("event_refs"), state, known, _text(parsed.get("selector")))
+        targets = [item for item in targets if item.get("source") != "google"]
+        until = _text(parsed.get("snooze_until"))
+        if len(targets) != 1:
+            return {"reply": "Qual pendência você quer adiar? Indique uma só, por favor.", "action": None}
+        try:
+            moment = datetime.fromisoformat(until).replace(tzinfo=scan_timezone()) if until else None
+        except ValueError:
+            moment = None
+        if moment is None:
+            return {"reply": "Até quando devo adiar? Por exemplo: “amanhã às 9h” ou “segunda”.", "action": None}
+        ref = targets[0]["ref"]
+        kind, record_id = ("deadline", ref.removeprefix("task:")) if ref.startswith("task:") else ("meeting", ref)
+        productivity.snooze(kind, record_id, moment)
+        return {"reply": f"Adiei “{targets[0]['title']}” até {_fmt(moment)}. O prazo e o horário não mudaram.",
+                "action": "snoozed"}
+    return {"reply": "Não entendi o pedido.", "action": None}
+
+
+def _reminder_turn(parsed: dict, state: dict, message: str) -> dict:
+    from . import productivity
+    draft = state.setdefault("reminder_draft", {})
+    for field in ("title", "time", "date", "recurrence"):
+        if _text(parsed.get(field)):
+            draft[field] = _text(parsed.get(field))
+    if parsed.get("weekday") not in (None, -1, ""):
+        draft["weekday"] = int(float(parsed["weekday"]))
+    if parsed.get("monthday"):
+        draft["monthday"] = int(float(parsed["monthday"]))
+    if not draft.get("title"):
+        return {"reply": "Do que devo lembrar você?", "action": None}
+    if not draft.get("time"):
+        return {"reply": f"Em que horário devo lembrar de “{draft['title']}”?", "action": None}
+    rule = draft.get("recurrence") or "once"
+    start = date.fromisoformat(draft["date"]) if draft.get("date") else None
+    weekday = draft.get("weekday")
+    if rule == "weekly" and weekday is None and start:
+        weekday = start.weekday()
+    try:
+        reminder = productivity.create_reminder(draft["title"], rule, draft["time"], start, weekday, draft.get("monthday"))
+    except ValueError as error:
+        return {"reply": f"{error} Pode me dizer de novo?", "action": None}
+    state.pop("reminder_draft", None)
+    when = _fmt(datetime.fromisoformat(reminder["next_at"]))
+    repeat = "" if rule == "once" else f" ({reminder['rule_label']})"
+    return {"reply": f"Lembrete criado: “{reminder['title']}”{repeat}. Próximo: {when}. Ele aparece na Visão geral "
+                     "e no selo da extensão quando chegar a hora.", "action": "reminder_created", "reminder": reminder}
