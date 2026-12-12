@@ -8,6 +8,7 @@ import {
 } from "@phosphor-icons/react";
 import { plural } from "../lib/format";
 import type { ApprovalItem, GoogleStatus, Meeting, SyncResult } from "../lib/types";
+import { FollowupsCard, PlanCard, RemindersCard } from "./Productivity";
 import { MeetingRow } from "./Agenda";
 import { Button, SectionTitle, Skeleton } from "./ui";
 
@@ -220,6 +221,7 @@ export function OverviewView({
     onConflicts,
     onAgenda,
     onOpenMeeting,
+    onPlan,
 }: {
     google: GoogleStatus | undefined;
     approvals: ApprovalItem[];
@@ -235,6 +237,7 @@ export function OverviewView({
     onConflicts: () => void;
     onAgenda: () => void;
     onOpenMeeting: (meeting: Meeting) => void;
+    onPlan: () => void;
 }) {
     if (loading) {
         return (
@@ -260,12 +263,15 @@ export function OverviewView({
                 onReview={onReview}
                 onConflicts={onConflicts}
             />
+            <RemindersCard enabled />
+            <FollowupsCard enabled={Boolean(google?.connected)} />
             <ScanCard
                 connected={Boolean(google?.connected)}
                 syncing={syncing}
                 lastSync={lastSync}
                 onScan={onScan}
             />
+            <PlanCard onOpen={onPlan} />
 
             <section className="pt-2">
                 <SectionTitle

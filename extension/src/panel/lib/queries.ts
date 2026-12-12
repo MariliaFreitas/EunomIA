@@ -35,7 +35,7 @@ export function useTaskHistory(scope: string, enabled: boolean) {
     });
 }
 
-function useRefreshAll() {
+export function useRefreshAll() {
     const client = useQueryClient();
     return () =>
         Promise.all([
@@ -43,6 +43,8 @@ function useRefreshAll() {
             client.invalidateQueries({ queryKey: queryKeys.events }),
             client.invalidateQueries({ queryKey: ["calendar-agenda"] }),
             client.invalidateQueries({ queryKey: queryKeys.taskHistory }),
+            // Varreduras e aprovações também mudam pedidos a terceiros, lembretes e preparações.
+            client.invalidateQueries({ queryKey: ["productivity"] }),
         ]);
 }
 
@@ -63,7 +65,7 @@ export function useWorkspace() {
         const tasks = dashboard.data?.tasks ?? [];
         const now = Date.now();
 
-        const approvals: ApprovalItem[] = [
+        const open: ApprovalItem[] = [
             ...meetings
                 .filter((m) => isOpenStatus(m.status) && meetingEnd(m).getTime() > now)
                 .map((record) => ({ kind: "meeting" as const, record })),
@@ -71,6 +73,10 @@ export function useWorkspace() {
                 .filter((t) => isOpenStatus(t.status))
                 .map((record) => ({ kind: "deadline" as const, record })),
         ].sort((a, b) => byDateAsc(itemDate(a), itemDate(b)));
+        // MEL-14: itens adiados saem das aprovações até a data escolhida; prazo e horário não mudam.
+        const snoozedUntil = (item: ApprovalItem) => item.record.snoozed_until ? new Date(item.record.snoozed_until).getTime() : 0;
+        const approvals = open.filter((item) => snoozedUntil(item) <= now);
+        const snoozed = open.filter((item) => snoozedUntil(item) > now);
 
         const active = meetings.filter((m) => !["cancelled", "rejected", "expired", "dismissed"].includes(m.status));
         const upcoming = active
@@ -95,7 +101,7 @@ export function useWorkspace() {
         );
         history.sort((a, b) => byDateAsc(itemDate(b), itemDate(a)));
 
-        return { approvals, upcoming, conflicts, history };
+        return { approvals, snoozed, upcoming, conflicts, history };
     }, [dashboard.data, events.data, taskHistory.data]);
 
     return {

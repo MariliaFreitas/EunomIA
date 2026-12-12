@@ -30,3 +30,50 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
         [CAPTURE_KEY]: { text: info.selectionText.trim().slice(0, CAPTURE_LIMIT), page, at: Date.now() },
     });
 });
+
+// MEL-16: varredura automática e incremental. Fica desligada até o usuário ligar no painel;
+// só busca o que chegou desde a última varredura de cada conta e tudo continua indo para Aprovações.
+const AUTO_SCAN_KEY = "eunomia.autoScan";
+const AUTO_SCAN_RESULT_KEY = "eunomia.autoScan.last";
+const AUTO_SCAN_ALARM = "eunomia-auto-scan";
+const AUTO_SCAN_MINUTES = 30;
+const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/$/, "");
+
+async function scheduleAutoScan() {
+    const stored = (await chrome.storage.local.get(AUTO_SCAN_KEY))[AUTO_SCAN_KEY] as { enabled?: boolean } | undefined;
+    if (stored?.enabled) {
+        const existing = await chrome.alarms.get(AUTO_SCAN_ALARM);
+        if (!existing) await chrome.alarms.create(AUTO_SCAN_ALARM, { delayInMinutes: 1, periodInMinutes: AUTO_SCAN_MINUTES });
+    } else {
+        await chrome.alarms.clear(AUTO_SCAN_ALARM);
+    }
+}
+
+async function runAutoScan() {
+    const stored = (await chrome.storage.local.get(AUTO_SCAN_KEY))[AUTO_SCAN_KEY] as { enabled?: boolean } | undefined;
+    if (!stored?.enabled) return;
+    let outcome: Record<string, unknown>;
+    try {
+        const response = await fetch(`${API_URL}/api/integrations/google/sync`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ incremental: true }),
+        });
+        const body = await response.json().catch(() => ({}));
+        outcome = response.ok
+            ? { ok: true, pending_items: body.result?.pending_items ?? 0, account_errors: body.result?.account_errors ?? [] }
+            : { ok: false, status: response.status, message: typeof body.detail === "string" ? body.detail : "" };
+    } catch {
+        outcome = { ok: false, status: 0, message: "API indisponível" };
+    }
+    await chrome.storage.local.set({ [AUTO_SCAN_RESULT_KEY]: { ...outcome, at: Date.now() } });
+}
+
+chrome.runtime.onInstalled.addListener(() => void scheduleAutoScan());
+chrome.runtime.onStartup.addListener(() => void scheduleAutoScan());
+chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes[AUTO_SCAN_KEY]) void scheduleAutoScan();
+});
+chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === AUTO_SCAN_ALARM) void runAutoScan();
+});

@@ -11,7 +11,8 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import type { ComponentProps } from "react";
 import { AgendaRecords } from "./Agenda";
-import { parseSenders, plural, sourceLabel } from "../lib/format";
+import { formatDue, parseSenders, plural, sourceLabel } from "../lib/format";
+import { useSnooze } from "../lib/productivity";
 import type { ApprovalItem, GoogleStatus, Meeting } from "../lib/types";
 import {
     ActionBar,
@@ -102,8 +103,35 @@ function ApprovalCard({
     );
 }
 
+function SnoozedList({ items }: { items: ApprovalItem[] }) {
+    const snooze = useSnooze();
+    if (!items.length) return null;
+    return (
+        <details className="mt-4 rounded-card border border-line bg-surface px-3.5 py-2.5">
+            <summary className="cursor-pointer text-[12.5px] font-medium text-ink-2">
+                {plural(items.length, "item adiado", "itens adiados")}
+            </summary>
+            <ul className="mt-2 divide-y divide-line">
+                {items.map((item) => (
+                    <li key={item.record.id} className="flex items-center gap-2 py-2">
+                        <span className="min-w-0 flex-1 text-[12.5px]">
+                            <span className="block font-medium">{item.record.title}</span>
+                            <span className="block text-[11.5px] text-ink-3">Volta {formatDue(item.record.snoozed_until!)}</span>
+                        </span>
+                        <Button className="h-8 px-2.5 text-[12px]" disabled={snooze.isPending}
+                            onClick={() => snooze.mutate({ kind: item.kind, id: item.record.id, until: null })}>
+                            Trazer de volta
+                        </Button>
+                    </li>
+                ))}
+            </ul>
+        </details>
+    );
+}
+
 function PendingApprovalsView({
     items,
+    snoozed = [],
     google,
     loading,
     onOpen,
@@ -113,6 +141,7 @@ function PendingApprovalsView({
     connecting,
 }: {
     items: ApprovalItem[];
+    snoozed?: ApprovalItem[];
     google: GoogleStatus | undefined;
     loading: boolean;
     onOpen: (item: ApprovalItem) => void;
@@ -165,6 +194,7 @@ function PendingApprovalsView({
                         {connecting ? "Aguardando autorização..." : "Conectar Google"}
                     </Button>
                 )}
+                <div className="w-full"><SnoozedList items={snoozed} /></div>
             </div>
         );
     }
@@ -202,6 +232,7 @@ function PendingApprovalsView({
                     ))}
                 </AnimatePresence>
             </ul>
+            <SnoozedList items={snoozed} />
         </div>
     );
 }

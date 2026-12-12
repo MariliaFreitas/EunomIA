@@ -19,7 +19,8 @@ export default defineManifest(({ mode }) => {
         },
         // EV-11: painel lateral disponível em qualquer site sem pedir acesso às páginas.
         // contextMenus (MEL-12) entrega só o texto que o usuário selecionar, sem ler a página.
-        permissions: ["sidePanel", "storage", "contextMenus"],
+        // alarms (MEL-16): varredura automática periódica, desligada até o usuário ativar.
+        permissions: ["sidePanel", "storage", "contextMenus", "alarms"],
         host_permissions: [`${apiOrigin}/*`],
         side_panel: { default_path: "src/panel/index.html" },
         action: {

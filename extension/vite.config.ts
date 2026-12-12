@@ -11,7 +11,7 @@ export default defineConfig({
         chunkSizeWarningLimit: 800,
         rolldownOptions: {
             // The panel is only referenced from web_accessible_resources, so CRXJS needs it as an explicit input.
-            input: { panel: "src/panel/index.html" },
+            input: { panel: "src/panel/index.html", permission: "src/permission/index.html" },
         },
     },
     server: {

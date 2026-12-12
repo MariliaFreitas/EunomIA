@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="pt-BR">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>EunomIA — permitir microfone</title>
+        <link rel="stylesheet" href="../panel/styles.css" />
+    </head>
+    <body class="bg-canvas text-ink">
+        <main class="mx-auto mt-16 max-w-md rounded-card border border-line bg-surface p-6 shadow-card">
+            <h1 class="text-[18px] font-semibold">Permitir o microfone</h1>
+            <p class="mt-2 text-[14px] leading-relaxed text-ink-2">
+                Para ditar mensagens no painel da EunomIA, o Chrome precisa da sua permissão para usar o microfone.
+                O áudio é transcrito pelo serviço de voz do Chrome; a EunomIA recebe apenas o texto, e nada é enviado
+                sem você tocar em Enviar.
+            </p>
+            <button id="allow" type="button"
+                class="mt-5 inline-flex h-10 items-center justify-center rounded-control bg-accent px-4 text-[14px] font-medium text-on-accent">
+                Permitir microfone
+            </button>
+            <p id="status" role="status" class="mt-4 text-[14px] text-ink-2"></p>
+        </main>
+        <script type="module" src="./main.ts"></script>
+    </body>
+</html>

@@ -14,6 +14,8 @@ export interface Meeting {
     id: string;
     title: string;
     description: string;
+    /** Adiada até esta data: some das aprovações sem mudar o horário. */
+    snoozed_until?: string | null;
     starts_at: string;
     ends_at: string | null;
     duration_minutes: number | null;
@@ -55,6 +57,9 @@ export interface Task {
     pending_action: "update" | "cancel" | null;
     previous_status: RecordStatus | null;
     has_origin?: boolean;
+    snoozed_until?: string | null;
+    event_id?: string | null;
+    estimate_minutes?: number | null;
 }
 
 export interface TaskHistory extends Task {
@@ -158,7 +163,14 @@ export type ChatAction =
     | "change_staged"
     | "agenda"
     | "cancel_confirmation_required"
-    | "note";
+    | "note"
+    | "followups"
+    | "followup_draft"
+    | "email_answer"
+    | "briefing"
+    | "plan"
+    | "reminder_created"
+    | "snoozed";
 
 export interface ChatResponse {
     session_id: string;
@@ -170,7 +182,107 @@ export interface ChatResponse {
     events?: ChatEventRef[];
     conflicts?: SlotConflict[];
     availability_verified?: boolean;
+    followups?: Followup[];
+    draft?: FollowupDraft;
+    sources?: EmailSource[];
+    queued_requests?: string[];
+    plan?: TaskPlan;
+    reminder?: Reminder;
+    event_id?: string;
 }
+
+/** Pedido feito pelo usuário a outra pessoa e que ainda depende dela. */
+export interface Followup {
+    id: string;
+    title: string;
+    assignee_name: string;
+    assignee_email: string;
+    status: "open" | "acknowledged" | "resolved" | "resolved_by_user" | "dismissed";
+    last_update: string;
+    requested_at: string | null;
+    due_at: string | null;
+    waiting_days: number | null;
+    overdue: boolean;
+    snoozed: boolean;
+    snoozed_until: string | null;
+    gmail_url: string | null;
+    mailbox: string;
+}
+
+export interface FollowupDraft {
+    id: string;
+    to: string;
+    subject: string;
+    body: string;
+    facts: string[];
+    generated_by: "model" | "template";
+    gmail_compose_url: string;
+}
+
+export interface EmailSource {
+    id: string;
+    subject: string;
+    sender: string;
+    received_at: string;
+    account: string;
+    gmail_url: string;
+}
+
+export interface Reminder {
+    id: string;
+    title: string;
+    rule: "once" | "daily" | "weekdays" | "weekly" | "monthly";
+    rule_label: string;
+    at_time: string;
+    next_at: string;
+    due: boolean;
+    snoozed: boolean;
+    snoozed_until: string | null;
+}
+
+export interface PlanEntry {
+    task_id: string;
+    title: string;
+    due_at: string | null;
+    estimate_minutes: number;
+    status: string;
+    slot_start: string | null;
+    slot_end: string | null;
+    result: "scheduled" | "no_due" | "overdue" | "no_slot" | "after_horizon";
+}
+
+export interface TaskPlan {
+    plan: PlanEntry[];
+    verified: boolean;
+    warning: string;
+    days: number;
+}
+
+export interface Briefing {
+    id: string;
+    title: string;
+    starts_at: string;
+    ends_at: string;
+    description: string;
+    attendees: string[];
+    timeline: TimelineEntry[];
+    attachments: { filename: string }[];
+    drive_links: string[];
+    gmail_url: string | null;
+    preparation: { id: string; title: string; due_at: string | null; status: string }[];
+    preparation_open: number;
+    followups: Followup[];
+    recent_emails: { subject: string; sender: string; received_at: string }[];
+    conflicts: SlotConflict[];
+    summary: string | null;
+}
+
+export interface SnoozeOption {
+    label: string;
+    until: string;
+}
+
+export type SnoozeKind = "meeting" | "deadline" | "followup" | "reminder";
 
 export interface ChatHistory {
     session_id: string;
@@ -222,9 +334,11 @@ export interface ReconcileResult {
 }
 
 export interface SyncRange {
-    email_since: string;
-    email_until: string;
+    email_since?: string;
+    email_until?: string;
     last_hours?: number;
+    /** Desde a última varredura concluída de cada conta. */
+    incremental?: boolean;
 }
 
 export interface SyncResult {

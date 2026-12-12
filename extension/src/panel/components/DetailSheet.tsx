@@ -30,6 +30,7 @@ import {
 } from "../lib/format";
 import { useRestoreMeeting } from "../lib/queries";
 import type { ApprovalItem, TaskHistory } from "../lib/types";
+import { BriefingSection } from "./Productivity";
 import { EditForm } from "./EditForm";
 import { ActionBar, Assumptions, ConflictNote, useItemActions } from "./item-parts";
 import { Button, Pill, type Tone } from "./ui";
@@ -263,6 +264,9 @@ export function DetailSheet({
                         )}
                         <Assumptions items={item.record.inferred_fields} className="mt-3" />
                         <OriginSection item={item} />
+                        {item.kind === "meeting" && !["cancelled", "rejected", "expired"].includes(item.record.status) && (
+                            <BriefingSection meetingId={item.record.id} />
+                        )}
                     </div>
 
                     {(open || cancellable) && (
@@ -273,6 +277,7 @@ export function DetailSheet({
                                 calendarConnected={calendarConnected}
                                 tasksConnected={tasksConnected}
                                 onEdit={() => setEditing(true)}
+                                showSnooze
                             />
                         </div>
                     )}

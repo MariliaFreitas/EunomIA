@@ -43,3 +43,35 @@ export function onCapture(handler: () => void) {
     area.onChanged.addListener(listener);
     return () => area.onChanged.removeListener(listener);
 }
+
+// MEL-16: varredura automática e incremental, feita pelo service worker enquanto o navegador está aberto.
+export const AUTO_SCAN_KEY = "eunomia.autoScan";
+export const AUTO_SCAN_RESULT_KEY = "eunomia.autoScan.last";
+export const AUTO_SCAN_MINUTES = 30;
+
+export interface AutoScanSettings {
+    enabled: boolean;
+}
+
+export async function readAutoScan(): Promise<AutoScanSettings> {
+    const area = typeof chrome !== "undefined" ? chrome.storage?.local : undefined;
+    if (!area) return { enabled: false };
+    const stored = (await area.get(AUTO_SCAN_KEY))[AUTO_SCAN_KEY] as AutoScanSettings | undefined;
+    return { enabled: Boolean(stored?.enabled) };
+}
+
+export async function writeAutoScan(enabled: boolean) {
+    const area = typeof chrome !== "undefined" ? chrome.storage?.local : undefined;
+    if (area) await area.set({ [AUTO_SCAN_KEY]: { enabled } });
+}
+
+/** Resultado da última varredura automática, para o painel atualizar os dados quando ela trouxer algo novo. */
+export function onAutoScanResult(handler: () => void) {
+    const area = typeof chrome !== "undefined" ? chrome.storage?.local : undefined;
+    if (!area) return () => undefined;
+    const listener = (changes: Record<string, chrome.storage.StorageChange>) => {
+        if (changes[AUTO_SCAN_RESULT_KEY]?.newValue) handler();
+    };
+    area.onChanged.addListener(listener);
+    return () => area.onChanged.removeListener(listener);
+}

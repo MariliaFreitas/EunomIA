@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { useRefresh } from "./queries";
-import type { ApprovalItem, ChatEventRef, ChatResponse, Meeting, Task } from "./types";
+import type { ApprovalItem, ChatEventRef, ChatResponse, EmailSource, Followup, FollowupDraft, Meeting, Task } from "./types";
 
 export type DraftState = "open" | "added" | "dismissed" | "superseded";
 export type CancelState = "open" | "done" | "dismissed";
@@ -20,6 +20,11 @@ export interface ChatMessage {
     /** Registro gravado ou alterado pela conversa, reapresentado com o estado salvo no backend. */
     saved?: ApprovalItem;
     savedLabel?: string;
+    followups?: Followup[];
+    followupDraft?: FollowupDraft;
+    sources?: EmailSource[];
+    queued?: string[];
+    briefingEventId?: string;
 }
 
 const SAVED_LABEL: Partial<Record<NonNullable<ChatResponse["action"]>, string>> = {
@@ -72,6 +77,11 @@ function toMessage(role: "user" | "assistant", text: string, payload: Partial<Ch
         message.cancel = payload.events;
         message.cancelState = "open";
     }
+    if (payload.action === "followups" && payload.followups?.length) message.followups = payload.followups;
+    if (payload.action === "followup_draft" && payload.draft) message.followupDraft = payload.draft;
+    if (payload.sources?.length) message.sources = payload.sources;
+    if (payload.queued_requests?.length) message.queued = payload.queued_requests;
+    if (payload.action === "briefing" && payload.event_id) message.briefingEventId = payload.event_id;
     return message;
 }
 

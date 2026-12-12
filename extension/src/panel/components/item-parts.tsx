@@ -20,6 +20,7 @@ import { useSetStatus, type ConfirmOptions } from "../lib/queries";
 import type { ApprovalItem, Meeting } from "../lib/types";
 import { ConfirmMeetingDialog } from "./ConfirmMeetingDialog";
 import { TaskAccountDialog } from "./TaskAccountDialog";
+import { SnoozeMenu } from "./Productivity";
 import { useGoogleConnect } from "../lib/useGoogleConnect";
 import { useToast } from "./Toast";
 import { Button, IconButton, cn } from "./ui";
@@ -89,12 +90,15 @@ export function ActionBar({
     calendarConnected,
     tasksConnected,
     onEdit,
+    showSnooze = false,
 }: {
     item: ApprovalItem;
     actions: ItemActions;
     calendarConnected: boolean;
     tasksConnected: boolean;
     onEdit: () => void;
+    /** Nos detalhes: "Adiar" numa linha própria, para não estreitar a ação principal. */
+    showSnooze?: boolean;
 }) {
     const confirmLabel =
         item.kind === "meeting" && item.record.status === "confirmed"
@@ -171,6 +175,11 @@ export function ActionBar({
                     )}
                 </IconButton>}
             </div>
+            {showSnooze && !confirmedMeeting && !item.record.pending_action && (
+                <div className="mt-2 flex justify-end">
+                    <SnoozeMenu kind={item.kind} id={item.record.id} label="Adiar sem mudar o prazo" />
+                </div>
+            )}
             {actions.taskAccount && item.kind === "deadline" && (
                 <TaskAccountGate item={item} actions={actions} />
             )}

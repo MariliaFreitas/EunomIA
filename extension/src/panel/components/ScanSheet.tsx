@@ -2,6 +2,7 @@ import { EnvelopeSimpleIcon, XIcon } from "@phosphor-icons/react";
 import { motion } from "motion/react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { toDateInput } from "../lib/format";
+import { AUTO_SCAN_MINUTES, readAutoScan, writeAutoScan } from "../lib/host";
 import type { SyncRange } from "../lib/types";
 import { Button, IconButton, cn } from "./ui";
 
@@ -39,6 +40,11 @@ export function ScanSheet({
     const [runningRange, setRunningRange] = useState<string | null>(null);
     const first = useRef<HTMLButtonElement>(null);
     const invalid = !since || !until || since > until || until > today;
+    const [auto, setAuto] = useState(false);
+
+    useEffect(() => {
+        void readAutoScan().then((settings) => setAuto(settings.enabled));
+    }, []);
 
     useEffect(() => {
         first.current?.focus();
@@ -213,6 +219,29 @@ export function ScanSheet({
                                     : error}
                             </p>
                         )}
+
+                        <button
+                            type="button"
+                            onClick={() => { setRunningRange("desde a última varredura"); onSubmit({ incremental: true }); }}
+                            className="mt-3 text-[12.5px] font-medium text-accent-ink underline"
+                        >
+                            Varrer só o que chegou desde a última varredura
+                        </button>
+
+                        <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-control bg-sunken p-2.5">
+                            <input
+                                type="checkbox"
+                                checked={auto}
+                                onChange={(event) => { setAuto(event.target.checked); void writeAutoScan(event.target.checked); }}
+                                className="mt-0.5 size-4 accent-[var(--color-accent)]"
+                            />
+                            <span className="text-[12.5px] leading-snug">
+                                Varrer automaticamente a cada {AUTO_SCAN_MINUTES} minutos
+                                <span className="block text-[11.5px] text-ink-3">
+                                    Só o que é novo, com o navegador aberto. Tudo continua indo para Aprovações.
+                                </span>
+                            </span>
+                        </label>
 
                         <div className="mt-5 flex gap-2">
                             <Button variant="ghost" onClick={onClose}>

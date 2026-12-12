@@ -14,7 +14,9 @@ import { ScanSheet } from "./components/ScanSheet";
 import { Tabs, type TabId } from "./components/Tabs";
 import { ToastProvider, useToast } from "./components/Toast";
 import { plural } from "./lib/format";
-import { notifyPendingCount, onCapture, onPanelVisible, takeCapture } from "./lib/host";
+import { notifyPendingCount, onAutoScanResult, onCapture, onPanelVisible, takeCapture } from "./lib/host";
+import { PlanSheet } from "./components/Productivity";
+import { useProductivitySummary } from "./lib/productivity";
 import { useCalendarReconcile, useDashboard, useSyncEmails, useWorkspace } from "./lib/queries";
 import { api } from "./lib/api";
 import { PlusIcon } from "@phosphor-icons/react";
@@ -58,6 +60,7 @@ function Panel({ google }: { google: ReturnType<typeof useGoogleConnect> }) {
     const [approvalFilter, setApprovalFilter] = useState<ApprovalFilter>("pending");
     const [detail, setDetail] = useState<{ item: ApprovalItem; editing: boolean } | null>(null);
     const [scanOpen, setScanOpen] = useState(false);
+    const [planOpen, setPlanOpen] = useState(false);
     const [accountsOpen, setAccountsOpen] = useState(false);
     const [lastSync, setLastSync] = useState<SyncResult | null>(null);
     const [draft, setDraft] = useState("");
@@ -74,12 +77,16 @@ function Panel({ google }: { google: ReturnType<typeof useGoogleConnect> }) {
     });
 
     const pendingCount = workspace.approvals.length;
+    const summary = useProductivitySummary(!workspace.isLoading);
+    // O selo soma aprovações, lembretes vencidos e pedidos a terceiros com prazo vencido.
+    const attentionCount = pendingCount + (summary.data?.reminders_due ?? 0) + (summary.data?.followups_overdue ?? 0);
 
     useEffect(() => {
-        if (!workspace.isLoading) notifyPendingCount(pendingCount);
-    }, [pendingCount, workspace.isLoading]);
+        if (!workspace.isLoading) notifyPendingCount(attentionCount);
+    }, [attentionCount, workspace.isLoading]);
 
     useEffect(() => onPanelVisible(() => void client.invalidateQueries()), [client]);
+    useEffect(() => onAutoScanResult(() => void client.invalidateQueries()), [client]);
 
     // MEL-12: o trecho selecionado numa página chega para revisão no campo da conversa; nada é enviado sozinho.
     useEffect(() => {
@@ -201,6 +208,7 @@ function Panel({ google }: { google: ReturnType<typeof useGoogleConnect> }) {
                 }}
                 onAgenda={() => setTab("agenda")}
                 onOpenMeeting={openMeeting}
+                onPlan={() => setPlanOpen(true)}
             />
         );
     } else if (tab === "approvals") {
@@ -211,6 +219,7 @@ function Panel({ google }: { google: ReturnType<typeof useGoogleConnect> }) {
                 conflicts={workspace.conflicts}
                 history={workspace.history}
                 items={workspace.approvals}
+                snoozed={workspace.snoozed}
                 google={workspace.google}
                 loading={workspace.isLoading}
                 connecting={google.connecting}
@@ -244,6 +253,7 @@ function Panel({ google }: { google: ReturnType<typeof useGoogleConnect> }) {
                     setDraft(text);
                     composerRef.current?.focus();
                 }}
+                onSend={sendMessage}
             />
         );
     }
@@ -319,6 +329,8 @@ function Panel({ google }: { google: ReturnType<typeof useGoogleConnect> }) {
                     />
                 )}
             </AnimatePresence>
+
+            <AnimatePresence>{planOpen && <PlanSheet onClose={() => setPlanOpen(false)} />}</AnimatePresence>
 
             <AnimatePresence>
                 {accountsOpen && <AccountsSheet

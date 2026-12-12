@@ -90,7 +90,7 @@ function toApiError(error: unknown): ApiError {
     return new ApiError("Não foi possível concluir esta ação.", error.response.status);
 }
 
-const http = axios.create({
+export const http = axios.create({
     baseURL: API_URL,
     timeout: 20_000,
     headers: { "Content-Type": "application/json" },

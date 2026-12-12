@@ -1,4 +1,7 @@
 import {
+    PaperPlaneTiltIcon,
+    EnvelopeSimpleIcon,
+    ArrowSquareOutIcon,
     ArrowRightIcon,
     CalendarPlusIcon,
     CaretRightIcon,
@@ -9,12 +12,13 @@ import {
     UsersIcon,
     WarningCircleIcon,
 } from "@phosphor-icons/react";
-import { motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { formatShortDay, formatTime } from "../lib/format";
 import { useAddDraft, useRefresh } from "../lib/queries";
-import type { ChatEventRef } from "../lib/types";
+import type { ChatEventRef, FollowupDraft } from "../lib/types";
+import { FollowupDraftDialog } from "./Productivity";
 import type { CancelState, ChatMessage, DraftState } from "../lib/useChatSession";
 import { ItemMeta } from "./item-parts";
 import { useToast } from "./Toast";
@@ -285,6 +289,7 @@ export function ConversationView({
     onSuggestion,
     onReview,
     onOpen,
+    onSend,
 }: {
     messages: ChatMessage[];
     thinking: boolean;
@@ -295,8 +300,10 @@ export function ConversationView({
     onSuggestion: (text: string) => void;
     onReview: () => void;
     onOpen: (event: ChatEventRef) => void;
+    onSend: (text: string) => void;
 }) {
     const end = useRef<HTMLDivElement>(null);
+    const [draftFor, setDraftFor] = useState<{ id: string; title: string; draft?: FollowupDraft } | null>(null);
     const reduce = useReducedMotion();
 
     useEffect(() => {
@@ -396,6 +403,58 @@ export function ConversationView({
                                 onNote={onNote}
                             />
                         )}
+                        {message.followups && (
+                            <ul className="mt-2 divide-y divide-line overflow-hidden rounded-card border border-line bg-surface">
+                                {message.followups.map((item) => (
+                                    <li key={item.id} className="flex items-center gap-2 px-3 py-2">
+                                        <span className="min-w-0 flex-1 text-[12.5px]">
+                                            <span className="block font-medium">{item.title}</span>
+                                            <span className="block text-[11.5px] text-ink-3">{item.assignee_name || item.assignee_email}{item.overdue ? " · prazo vencido" : ""}</span>
+                                        </span>
+                                        <Button className="h-8 px-2.5 text-[12px]" onClick={() => setDraftFor({ id: item.id, title: item.title })}>
+                                            <PaperPlaneTiltIcon size={13} /> Cobrança
+                                        </Button>
+                                    </li>
+                                ))}
+                            </ul>
+                        )}
+                        {message.followupDraft && (
+                            <Button className="mt-2" onClick={() => setDraftFor({ id: message.followupDraft!.id, title: message.followupDraft!.subject, draft: message.followupDraft })}>
+                                <PaperPlaneTiltIcon size={14} /> Revisar e abrir no Gmail
+                            </Button>
+                        )}
+                        {message.sources && (
+                            <ul className="mt-2 space-y-1" aria-label="Fontes">
+                                {message.sources.map((source) => (
+                                    <li key={source.id}>
+                                        <a href={source.gmail_url.startsWith("https://") ? source.gmail_url : undefined} target="_blank" rel="noopener noreferrer"
+                                            className="flex items-start gap-2 rounded-control border border-line bg-surface px-3 py-2 text-[12.5px] hover:bg-sunken">
+                                            <EnvelopeSimpleIcon size={14} className="mt-0.5 shrink-0 text-ink-3" />
+                                            <span className="min-w-0 flex-1">
+                                                <span className="block font-medium">{source.subject}</span>
+                                                <span className="block text-[11.5px] text-ink-3">{source.sender.split("<")[0].trim() || source.sender} · {formatShortDay(source.received_at)}</span>
+                                            </span>
+                                            <ArrowSquareOutIcon size={13} className="mt-0.5 shrink-0 text-ink-3" />
+                                        </a>
+                                    </li>
+                                ))}
+                            </ul>
+                        )}
+                        {message.briefingEventId && (
+                            <Button className="mt-2" onClick={() => onOpen({ ref: message.briefingEventId!, title: "", starts_at: "", status: "", source: "eunomia" } as ChatEventRef)}>
+                                Abrir a reunião
+                            </Button>
+                        )}
+                        {message.queued && message.id === messages[messages.length - 1]?.id && (
+                            <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Pedidos na fila">
+                                {message.queued.map((text) => (
+                                    <button key={text} type="button" onClick={() => onSend(text)}
+                                        className="rounded-full border border-line-strong bg-surface px-3 py-1.5 text-left text-[12px] text-ink-2 hover:border-accent hover:text-accent-ink">
+                                        Tratar agora: {text}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
                     </div>
                 </motion.div>
             ))}
@@ -416,6 +475,9 @@ export function ConversationView({
                 </div>
             )}
             <div ref={end} />
+            <AnimatePresence>
+                {draftFor && <FollowupDraftDialog followup={draftFor} initial={draftFor.draft} onClose={() => setDraftFor(null)} />}
+            </AnimatePresence>
         </div>
     );
 }
